@@ -1,0 +1,25 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /inventory_items/{itemId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.currentStock is int
+                            && request.resource.data.currentStock >= 0
+                            && request.resource.data.name is string
+                            && request.resource.data.name.size() > 0;
+      allow delete: if false;
+    }
+
+    // The audit log is append-only.
+    match /stock_transactions/{txId} {
+      allow read: if true;
+      allow create: if request.resource.data.quantity is int
+                    && request.resource.data.quantity > 0
+                    && request.resource.data.type in ['IN', 'OUT']
+                    && request.resource.data.staffName is string
+                    && request.resource.data.staffName.size() > 0;
+      allow update, delete: if false;
+    }
+  }
+}
