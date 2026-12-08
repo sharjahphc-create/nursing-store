@@ -1,13 +1,11 @@
 package com.nursestore.inventory
 
-import com.google.firebase.Firebase
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -17,7 +15,7 @@ import java.time.LocalDate
 
 class InventoryException(message: String) : Exception(message)
 
-class FirestoreRepository(private val db: FirebaseFirestore = Firebase.firestore) {
+class FirestoreRepository(private val db: FirebaseFirestore) {
 
     private val itemsRef = db.collection("inventory_items")
     private val txRef = db.collection("stock_transactions")

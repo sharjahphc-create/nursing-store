@@ -21,6 +21,12 @@ android {
     // Release signing is read from environment variables (set by CI, see build.yml).
     val keystorePath: String? = System.getenv("KEYSTORE_PATH")
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (keystorePath != null) {
             create("release") {
                 storeFile = file(keystorePath)
@@ -32,6 +38,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             // Turn on after testing on a device; Firestore model classes then need keep rules.
             isMinifyEnabled = false
@@ -79,6 +88,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
+    implementation("com.google.guava:guava:32.1.3-android")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     // Runtime permission helper

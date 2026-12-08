@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -33,7 +34,9 @@ data class TxForm(
 
 class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val repo = FirestoreRepository()
+    private val repo = FirestoreRepository(
+        FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+    )
     private val prefs = app.getSharedPreferences("nursing_store", Context.MODE_PRIVATE)
 
     // ---- Live data -------------------------------------------------------------
