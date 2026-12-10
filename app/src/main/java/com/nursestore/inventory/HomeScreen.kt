@@ -1,5 +1,13 @@
 package com.nursestore.inventory
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,41 +23,61 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     vm: InventoryViewModel,
+    clinicName: String,
     padding: PaddingValues,
     onScan: () -> Unit,
     onEdit: (String) -> Unit,
@@ -64,6 +92,12 @@ fun HomeScreen(
     val syncError by vm.syncError.collectAsStateWithLifecycle()
     val sheet by vm.sheet.collectAsStateWithLifecycle()
     val unknown by vm.unknownCode.collectAsStateWithLifecycle()
+    val activeUser by vm.activeStoreUser.collectAsStateWithLifecycle()
+    val isFirebaseAdmin by vm.isFirebaseAdmin.collectAsStateWithLifecycle()
+    val adminAlerts by vm.adminStockAlerts.collectAsStateWithLifecycle()
+    val unreadCount by vm.unreadAdminAlertCount.collectAsStateWithLifecycle()
+    var showAlertsSheet by remember { mutableStateOf(false) }
+    val showAdminBell = activeUser?.isAdminRole == true || isFirebaseAdmin
     val cs = MaterialTheme.colorScheme
 
     LazyColumn(
@@ -73,7 +107,50 @@ fun HomeScreen(
             bottom = padding.calculateBottomPadding() + 172.dp,
         ),
     ) {
-        item { ScreenHeader("Stock") }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(end = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ScreenHeader("Stock", subtitle = clinicName, modifier = Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (showAdminBell) {
+                        IconButton(
+                            onClick = { showAlertsSheet = true },
+                            modifier = Modifier.size(48.dp).testTag("admin_notifications_button"),
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadCount > 0) {
+                                        Badge(containerColor = Palette.Low, contentColor = Palette.OnAccent) {
+                                            Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Notifications,
+                                    contentDescription = "Admin stock notifications",
+                                    tint = Palette.Ink,
+                                )
+                            }
+                        }
+                    }
+                    activeUser?.let { u ->
+                        OutlinedButton(
+                            onClick = vm::lockSession,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                            Text("${u.name} · Switch", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
 
         val err = syncError
         if (err != null) item {
@@ -123,6 +200,7 @@ fun HomeScreen(
             item = live,
             initialType = req.type,
             savedStaff = vm.savedStaffName,
+            activeUser = activeUser,
             onDismiss = vm::closeSheet,
             onSubmit = { form, done -> vm.submitTransaction(live, form, done) },
         )
@@ -147,6 +225,15 @@ fun HomeScreen(
             dismissButton = { TextButton(onClick = vm::dismissUnknown) { Text("Cancel") } },
         )
     }
+
+    if (showAlertsSheet) {
+        AdminStockAlertsSheet(
+            alerts = adminAlerts,
+            unreadCount = unreadCount,
+            onMarkAllRead = vm::markAdminStockAlertsRead,
+            onDismiss = { showAlertsSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -162,7 +249,9 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onScan: () ->
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { onChange("") }) { Icon(Icons.Outlined.Close, "Clear search") }
                 }
-                IconButton(onClick = onScan) { Icon(Icons.Outlined.QrCodeScanner, "Scan barcode", tint = Palette.Scrub) }
+                IconButton(onClick = onScan) {
+                    Icon(painterResource(R.drawable.ic_qr_code_scanner), "Scan barcode", tint = Palette.Scrub)
+                }
             }
         },
         shape = RoundedCornerShape(8.dp),
@@ -278,6 +367,171 @@ private fun EmptyState(hasItems: Boolean, onSeed: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onSeed, shape = RoundedCornerShape(6.dp)) { Text("Load sample items") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdminStockAlertsSheet(
+    alerts: List<AdminStockNotification>,
+    unreadCount: Int,
+    onMarkAllRead: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var notifEnabled by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifEnabled = granted && NotificationHelper.hasNotificationPermission(context)
+        if (!granted) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    }
+                )
+            }
+        }
+    }
+    val fmt = remember { DateTimeFormatter.ofPattern("d MMM, HH:mm") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Palette.Surface,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Stock Activity Alerts", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Live feed of items taken out and added across your clinics",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                }
+                if (unreadCount > 0) {
+                    TextButton(
+                        onClick = onMarkAllRead,
+                        modifier = Modifier.testTag("mark_all_admin_alerts_read"),
+                    ) { Text("Mark read") }
+                }
+            }
+
+            if (!notifEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Palette.WarnTint,
+                    border = BorderStroke(1.dp, Palette.Warn.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_notifications_off), contentDescription = null, tint = Palette.Warn)
+                        Text(
+                            "Device notifications are off. Enable to receive stock alerts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Palette.Ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                        ) { Text("Enable") }
+                    }
+                }
+            }
+
+            if (alerts.isEmpty()) {
+                Text(
+                    "No stock IN or OUT movements yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(alerts, key = { "${it.clinicId}_${it.transaction.id}" }) { entry ->
+                        val tx = entry.transaction
+                        val isIn = tx.type == TxType.IN
+                        val whenText = (tx.timestamp?.toDate()?.toInstant() ?: Instant.now())
+                            .atZone(ZoneId.systemDefault())
+                            .format(fmt)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (entry.unread) Palette.ScrubTint.copy(alpha = 0.45f) else Palette.Paper,
+                            border = BorderStroke(1.dp, if (entry.unread) Palette.Scrub.copy(alpha = 0.35f) else Palette.Rule),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (entry.unread) {
+                                    Box(
+                                        Modifier.padding(top = 6.dp).size(8.dp).background(Palette.Low, CircleShape)
+                                    )
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            entry.clinicName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Palette.ScrubDeep,
+                                        )
+                                        StatusTag(
+                                            text = if (isIn) "+${tx.quantity} IN" else "−${tx.quantity} OUT",
+                                            fg = if (isIn) Palette.Ok else Palette.Low,
+                                            bg = if (isIn) Palette.OkTint else Palette.LowTint,
+                                        )
+                                    }
+                                    Text(tx.itemName, style = MaterialTheme.typography.titleSmall, color = Palette.Ink)
+                                    val verb = if (isIn) "Added by" else "Taken by"
+                                    val ward = tx.wardOrSupplier.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                                    Text(
+                                        "$verb ${tx.staffName}$ward · $whenText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Palette.Muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

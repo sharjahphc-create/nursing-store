@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,12 +49,13 @@ fun TransactionSheet(
     item: InventoryItem,
     initialType: String,
     savedStaff: String,
+    activeUser: StoreUser? = null,
     onDismiss: () -> Unit,
     onSubmit: (TxForm, (String?) -> Unit) -> Unit,
 ) {
     var type by rememberSaveable { mutableStateOf(initialType) }
     var qty by rememberSaveable { mutableStateOf("1") }
-    var staff by rememberSaveable { mutableStateOf(savedStaff) }
+    var staff by rememberSaveable(activeUser?.id) { mutableStateOf(activeUser?.name ?: savedStaff) }
     var party by rememberSaveable { mutableStateOf("") }
     var batch by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
@@ -102,7 +103,7 @@ fun TransactionSheet(
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedIconButton(onClick = { qty = ((q ?: 1) - 1).coerceAtLeast(1).toString() }) {
-                    Icon(Icons.Outlined.Remove, "Decrease quantity")
+                    Icon(painterResource(R.drawable.ic_remove), "Decrease quantity")
                 }
                 OutlinedTextField(
                     value = qty,
@@ -122,8 +123,16 @@ fun TransactionSheet(
             }
 
             OutlinedTextField(
-                value = staff, onValueChange = { staff = it }, label = { Text("Nurse name or ID (required)") },
-                singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
+                value = staff,
+                onValueChange = { if (activeUser == null) staff = it },
+                readOnly = activeUser != null,
+                label = { Text(if (activeUser != null) "Recorded by (PIN verified)" else "Nurse name or ID (required)") },
+                supportingText = if (activeUser != null) ({
+                    Text("Role: ${if (activeUser.isAdminRole) "Admin" else "Staff"}")
+                }) else null,
+                singleLine = true,
+                colors = fieldColors(),
+                modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = party, onValueChange = { party = it },
@@ -158,7 +167,7 @@ fun TransactionSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = if (isOut) Palette.Low else Palette.Ok),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) {
-                if (busy) CircularProgressIndicator(Modifier.height(20.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+                if (busy) CircularProgressIndicator(Modifier.height(20.dp), strokeWidth = 2.dp, color = Palette.OnAccent)
                 else Text(if (isOut) "Record stock out" else "Record stock in", style = MaterialTheme.typography.titleMedium)
             }
         }

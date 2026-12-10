@@ -1,25 +1,424 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
-    match /inventory_items/{itemId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.currentStock is int
-                            && request.resource.data.currentStock >= 0
-                            && request.resource.data.name is string
-                            && request.resource.data.name.size() > 0;
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBoundedUidList(arr) {
+      return arr is list && arr.size() >= 1 && arr.size() <= 50 && arr[0] is string;
+    }
+
+    function isClinicMember(clinicId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid));
+    }
+
+    function isClinicAdmin(clinicId) {
+      return isClinicMember(clinicId) &&
+        get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN';
+    }
+
+    function isValidClinic(data) {
+      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isBoundedUidList(data.memberUids)
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidClinicCode(data) {
+      return data.keys().hasAll(['clinicId', 'clinicName', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['clinicId', 'clinicName', 'ownerUid', 'createdAt'])
+        && isValidId(data.clinicId)
+        && data.clinicName is string && data.clinicName.size() >= 1 && data.clinicName.size() <= 80
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidClinicInvite(data) {
+      return data.keys().hasAll([
+          'inviteCode', 'clinicId', 'clinicName', 'storeUserId', 'staffName',
+          'role', 'ownerUid', 'status', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteCode', 'clinicId', 'clinicName', 'storeUserId', 'staffName',
+          'role', 'ownerUid', 'status', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 12 && data.inviteCode.matches('^[A-Z0-9]+$')
+        && isValidId(data.clinicId)
+        && data.clinicName is string && data.clinicName.size() >= 1 && data.clinicName.size() <= 80
+        && isValidId(data.storeUserId)
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80
+        && data.role in ['ADMIN', 'STAFF']
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.status in ['PENDING', 'ACCEPTED']
+        && data.acceptedByUid is string && data.acceptedByUid.size() <= 128
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidClinicMember(data) {
+      return data.keys().hasAll(['uid', 'role', 'joinCode', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'joinCode', 'joinedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.role in ['ADMIN', 'STAFF']
+        && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12
+        && data.joinedAt is timestamp && data.joinedAt <= request.time;
+    }
+
+    function isValidStoreUser(data, clinicId) {
+      return data.keys().hasAll([
+          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'createdByUid', 'inviteCode', 'inviteStatus', 'acceptedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role in ['ADMIN', 'STAFF']
+        && data.pinHash is string && data.pinHash.size() == 64
+        && data.active is bool
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 12 && (data.inviteCode == '' || data.inviteCode.matches('^[A-Z0-9]+$'))))
+        && (!('inviteStatus' in data) || data.inviteStatus in ['PENDING', 'ACCEPTED'])
+        && (!('acceptedByUid' in data) || (data.acceptedByUid is string && data.acceptedByUid.size() <= 128))
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidInventoryItem(data, clinicId) {
+      return data.keys().hasAll([
+          'itemCode', 'name', 'category', 'unitOfMeasure',
+          'currentStock', 'reorderLevel', 'batchNumber', 'expiryDate',
+          'clinicId', 'memberUids', 'lastUpdated'
+        ])
+        && data.keys().hasOnly([
+          'itemCode', 'name', 'category', 'unitOfMeasure',
+          'currentStock', 'reorderLevel', 'batchNumber', 'expiryDate',
+          'clinicId', 'memberUids', 'lastUpdated'
+        ])
+        && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.unitOfMeasure is string && data.unitOfMeasure.size() >= 1 && data.unitOfMeasure.size() <= 40
+        && data.currentStock is int && data.currentStock >= 0 && data.currentStock <= 10000000
+        && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 10000000
+        && data.batchNumber is string && data.batchNumber.size() <= 80
+        && data.expiryDate is string && data.expiryDate.size() <= 20
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
+    }
+
+    function isValidStockTransaction(data, clinicId) {
+      return data.keys().hasAll([
+          'itemId', 'itemCode', 'itemName', 'type', 'quantity',
+          'staffName', 'staffUserId', 'staffRole', 'wardOrSupplier',
+          'clinicId', 'memberUids', 'timestamp', 'notes'
+        ])
+        && data.keys().hasOnly([
+          'itemId', 'itemCode', 'itemName', 'type', 'quantity',
+          'staffName', 'staffUserId', 'staffRole', 'wardOrSupplier',
+          'clinicId', 'memberUids', 'timestamp', 'notes'
+        ])
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200
+        && data.type in ['IN', 'OUT']
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 10000000
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
+        && data.staffUserId is string && data.staffUserId.size() <= 128
+        && data.staffRole in ['ADMIN', 'STAFF', '']
+        && data.wardOrSupplier is string && data.wardOrSupplier.size() <= 120
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.timestamp is timestamp && data.timestamp <= request.time
+        && data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidClinicAlert(data) {
+      return data.keys().hasAll([
+          'type', 'clinicId', 'clinicName', 'actorUid', 'actorName', 'actorEmail',
+          'itemCount', 'recipientUids', 'dismissedByUids', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'type', 'clinicId', 'clinicName', 'actorUid', 'actorName', 'actorEmail',
+          'itemCount', 'recipientUids', 'dismissedByUids', 'createdAt'
+        ])
+        && data.type in ['CLINIC_DELETED']
+        && isValidId(data.clinicId)
+        && data.clinicName is string && data.clinicName.size() >= 1 && data.clinicName.size() <= 80
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() <= 100
+        && data.actorEmail is string && data.actorEmail.size() <= 200
+        && data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 10000000
+        && isBoundedUidList(data.recipientUids)
+        && data.dismissedByUids is list && data.dismissedByUids.size() <= 50
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /clinic_codes/{joinCode} {
+      allow get: if isSignedIn() && isValidId(joinCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(joinCode)
+        && isValidClinicCode(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId));
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(joinCode) && isClinicAdmin(existing().clinicId);
+    }
+
+    match /clinic_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(inviteCode)
+        && isValidClinicInvite(incoming())
+        && incoming().inviteCode == inviteCode
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().acceptedByUid == ''
+        && isClinicAdmin(incoming().clinicId)
+        && existsAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/store_users/$(incoming().storeUserId));
+      allow update: if isSignedIn()
+        && isValidId(inviteCode)
+        && isValidClinicInvite(incoming())
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().clinicId == existing().clinicId
+        && incoming().storeUserId == existing().storeUserId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isClinicAdmin(existing().clinicId) && incoming().diff(existing()).affectedKeys().hasOnly(['staffName', 'role', 'status', 'acceptedByUid', 'updatedAt'])) ||
+          (
+            existing().status == 'PENDING' &&
+            incoming().status == 'ACCEPTED' &&
+            incoming().acceptedByUid == request.auth.uid &&
+            incoming().staffName == existing().staffName &&
+            incoming().role == existing().role &&
+            existsAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(inviteCode) && isClinicAdmin(existing().clinicId);
+    }
+
+    match /clinic_alerts/{alertId} {
+      allow get: if isSignedIn() && isValidId(alertId) && (request.auth.uid in existing().recipientUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().recipientUids);
+      allow create: if isSignedIn()
+        && isValidId(alertId)
+        && isValidClinicAlert(incoming())
+        && incoming().actorUid == request.auth.uid
+        && request.auth.uid in incoming().recipientUids
+        && incoming().dismissedByUids.size() == 0
+        && (
+          isClinicAdmin(incoming().clinicId) ||
+          (exists(/databases/$(database)/documents/clinics/$(incoming().clinicId)) &&
+            get(/databases/$(database)/documents/clinics/$(incoming().clinicId)).data.ownerUid == request.auth.uid)
+        );
+      allow update: if isSignedIn()
+        && isValidId(alertId)
+        && isValidClinicAlert(incoming())
+        && request.auth.uid in existing().recipientUids
+        && incoming().type == existing().type
+        && incoming().clinicId == existing().clinicId
+        && incoming().clinicName == existing().clinicName
+        && incoming().actorUid == existing().actorUid
+        && incoming().actorName == existing().actorName
+        && incoming().actorEmail == existing().actorEmail
+        && incoming().itemCount == existing().itemCount
+        && incoming().recipientUids == existing().recipientUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().dismissedByUids.hasAll(existing().dismissedByUids)
+        && request.auth.uid in incoming().dismissedByUids
+        && incoming().dismissedByUids.size() <= existing().dismissedByUids.size() + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dismissedByUids']);
       allow delete: if false;
     }
 
-    // The audit log is append-only.
-    match /stock_transactions/{txId} {
-      allow read: if true;
-      allow create: if request.resource.data.quantity is int
-                    && request.resource.data.quantity > 0
-                    && request.resource.data.type in ['IN', 'OUT']
-                    && request.resource.data.staffName is string
-                    && request.resource.data.staffName.size() > 0;
-      allow update, delete: if false;
+    match /clinics/{clinicId} {
+      allow get: if isSignedIn() && isValidId(clinicId) && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn()
+        && isValidId(clinicId)
+        && isValidClinic(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().memberUids.size() == 1;
+      allow update: if isSignedIn()
+        && isValidId(clinicId)
+        && isValidClinic(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isClinicAdmin(clinicId) &&
+            (
+              incoming().ownerUid == existing().ownerUid ||
+              (
+                incoming().ownerUid in incoming().memberUids &&
+                exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(incoming().ownerUid))
+              )
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'updatedAt'])
+          ) ||
+          (
+            incoming().ownerUid == existing().ownerUid &&
+            existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(clinicId) && (isClinicAdmin(clinicId) || existing().ownerUid == request.auth.uid);
+
+      match /members/{uid} {
+        allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isClinicAdmin(clinicId));
+        allow list: if false;
+        allow create: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && isValidClinicMember(incoming())
+          && incoming().uid == uid
+          && (
+            (incoming().role == 'ADMIN' && getAfter(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == uid) ||
+            (incoming().role == 'STAFF' && exists(/databases/$(database)/documents/clinics/$(clinicId)) && incoming().joinCode == get(/databases/$(database)/documents/clinics/$(clinicId)).data.joinCode) ||
+            (
+              exists(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)) &&
+              get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.clinicId == clinicId &&
+              get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.status == 'PENDING' &&
+              incoming().role == get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.role
+            )
+          );
+        allow update: if isSignedIn()
+          && isValidId(uid)
+          && isValidClinicMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            (
+              isClinicAdmin(clinicId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role'])
+            ) ||
+            (
+              request.auth.uid == uid &&
+              exists(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)) &&
+              get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.clinicId == clinicId &&
+              get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.status == 'PENDING' &&
+              incoming().role == get(/databases/$(database)/documents/clinic_invites/$(incoming().joinCode)).data.role
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(uid) && isClinicAdmin(clinicId);
+      }
+
+      match /store_users/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && (isClinicAdmin(clinicId) || (request.auth.uid in existing().memberUids && existing().active == true));
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidStoreUser(incoming(), clinicId)
+          && incoming().createdByUid == request.auth.uid
+          && request.auth.uid in incoming().memberUids
+          && (
+            isClinicAdmin(clinicId) ||
+            (getAfter(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid && incoming().role == 'ADMIN' && incoming().active == true)
+          );
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidStoreUser(incoming(), clinicId)
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().clinicId == existing().clinicId
+          && (
+            (
+              isClinicAdmin(clinicId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'role', 'pinHash', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().inviteStatus == 'PENDING' &&
+              existing().inviteCode.size() >= 4 &&
+              incoming().inviteStatus == 'ACCEPTED' &&
+              incoming().acceptedByUid == request.auth.uid &&
+              incoming().name == existing().name &&
+              incoming().role == existing().role &&
+              incoming().pinHash == existing().pinHash &&
+              incoming().active == existing().active &&
+              incoming().inviteCode == existing().inviteCode &&
+              incoming().memberUids.hasAll(existing().memberUids) &&
+              request.auth.uid in incoming().memberUids &&
+              incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
+              exists(/databases/$(database)/documents/clinic_invites/$(existing().inviteCode)) &&
+              get(/databases/$(database)/documents/clinic_invites/$(existing().inviteCode)).data.storeUserId == userId &&
+              get(/databases/$(database)/documents/clinic_invites/$(existing().inviteCode)).data.status == 'PENDING' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'inviteStatus', 'acceptedByUid', 'updatedAt'])
+            )
+          );
+        allow delete: if isClinicAdmin(clinicId) && isValidId(userId);
+      }
+
+      match /inventory_items/{itemId} {
+        allow get: if isSignedIn() && isValidId(itemId) && isClinicMember(clinicId);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn()
+          && isValidId(itemId)
+          && isClinicMember(clinicId)
+          && isValidInventoryItem(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids;
+        allow update: if isSignedIn()
+          && isClinicMember(clinicId)
+          && isValidId(itemId)
+          && isValidInventoryItem(incoming(), clinicId)
+          && incoming().itemCode == existing().itemCode
+          && incoming().clinicId == existing().clinicId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'unitOfMeasure', 'currentStock',
+            'reorderLevel', 'batchNumber', 'expiryDate', 'memberUids', 'lastUpdated'
+          ]);
+        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId);
+      }
+
+      match /stock_transactions/{txId} {
+        allow get: if isSignedIn() && isValidId(txId) && isClinicMember(clinicId);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn()
+          && isValidId(txId)
+          && isClinicMember(clinicId)
+          && isValidStockTransaction(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids;
+        allow update: if isSignedIn()
+          && isClinicAdmin(clinicId)
+          && isValidId(txId)
+          && isValidStockTransaction(incoming(), clinicId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId);
+      }
     }
   }
 }

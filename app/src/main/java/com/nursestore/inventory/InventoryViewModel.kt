@@ -1,14 +1,14 @@
 package com.nursestore.inventory
 
-import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -31,15 +33,49 @@ data class TxForm(
     val type: String, val quantity: Int, val staff: String,
     val wardOrSupplier: String, val notes: String, val batch: String,
 )
+data class AdminStockNotification(
+    val clinicId: String,
+    val clinicName: String,
+    val transaction: StockTransaction,
+    val unread: Boolean,
+)
 
-class InventoryViewModel(app: Application) : AndroidViewModel(app) {
+@OptIn(ExperimentalCoroutinesApi::class)
+class InventoryViewModel(
+    private val appContext: Context,
+    private val repo: FirestoreRepository,
+    val currentUserId: String,
+) : ViewModel() {
 
-    private val repo = FirestoreRepository(
-        FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-    )
-    private val prefs = app.getSharedPreferences("nursing_store", Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences("nursing_store_$currentUserId", Context.MODE_PRIVATE)
 
-    // ---- Live data -------------------------------------------------------------
+    // ---- Clinic & Auth / PIN Session ------------------------------------------
+    private val _myClinics = MutableStateFlow<List<Clinic>>(emptyList())
+    val myClinics: StateFlow<List<Clinic>> = _myClinics.asStateFlow()
+
+    private val _clinicsLoaded = MutableStateFlow(false)
+    val clinicsLoaded: StateFlow<Boolean> = _clinicsLoaded.asStateFlow()
+
+    private val _selectedClinicId = MutableStateFlow<String?>(prefs.getString("last_clinic_id", null))
+    private var autoPickedClinic = false
+
+    val selectedClinic: StateFlow<Clinic?> = combine(myClinics, _selectedClinicId) { list, id ->
+        if (id == null) null else list.firstOrNull { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _isFirebaseAdmin = MutableStateFlow(false)
+    val isFirebaseAdmin: StateFlow<Boolean> = _isFirebaseAdmin.asStateFlow()
+
+    private val _storeUsers = MutableStateFlow<List<StoreUser>>(emptyList())
+    val storeUsers: StateFlow<List<StoreUser>> = _storeUsers.asStateFlow()
+
+    private val _usersLoaded = MutableStateFlow(false)
+    val usersLoaded: StateFlow<Boolean> = _usersLoaded.asStateFlow()
+
+    private val _activeStoreUser = MutableStateFlow<StoreUser?>(null)
+    val activeStoreUser: StateFlow<StoreUser?> = _activeStoreUser.asStateFlow()
+
+    // ---- Clinic-Scoped Live Data -----------------------------------------------
     private val _items = MutableStateFlow<List<InventoryItem>>(emptyList())
     val items: StateFlow<List<InventoryItem>> = _items.asStateFlow()
 
@@ -51,6 +87,22 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _syncError = MutableStateFlow<String?>(null)
     val syncError: StateFlow<String?> = _syncError.asStateFlow()
+
+    // ---- Notifications & Alerts ------------------------------------------------
+    private val _clinicAlerts = MutableStateFlow<List<ClinicAlert>>(emptyList())
+    val clinicAlerts: StateFlow<List<ClinicAlert>> = _clinicAlerts.asStateFlow()
+
+    private val _pendingDeletionPopup = MutableStateFlow<ClinicAlert?>(null)
+    val pendingDeletionPopup: StateFlow<ClinicAlert?> = _pendingDeletionPopup.asStateFlow()
+
+    private val _adminStockAlerts = MutableStateFlow<List<AdminStockNotification>>(emptyList())
+    val adminStockAlerts: StateFlow<List<AdminStockNotification>> = _adminStockAlerts.asStateFlow()
+
+    val unreadAdminAlertCount: StateFlow<Int> = _adminStockAlerts
+        .map { list -> list.count { it.unread } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private val adminAlertsReadVersion = MutableStateFlow(0)
 
     // ---- Home state ------------------------------------------------------------
     val query = MutableStateFlow("")
@@ -95,22 +147,447 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     val importPreview = MutableStateFlow<ImportPreview?>(null)
     val importBusy = MutableStateFlow(false)
 
-    val savedStaffName: String get() = prefs.getString("staff", "").orEmpty()
+    val savedStaffName: String
+        get() = _activeStoreUser.value?.name ?: prefs.getString("staff", "").orEmpty()
 
     init {
         viewModelScope.launch {
-            repo.observeItems()
-                .catch { _syncError.value = it.message ?: "Sync stopped. Check your connection." }
+            repo.observeMyClinics()
+                .catch { handleFlowError(it) }
+                .collect { list ->
+                    _myClinics.value = list
+                    _clinicsLoaded.value = true
+                    val currentId = _selectedClinicId.value
+                    if (currentId != null && list.none { it.id == currentId }) {
+                        _selectedClinicId.value = null
+                        prefs.edit().remove("last_clinic_id").apply()
+                    } else if (!autoPickedClinic && currentId == null && list.size == 1) {
+                        autoPickedClinic = true
+                        selectClinic(list.first().id)
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            selectedClinic
+                .flatMapLatest { clinic ->
+                    if (clinic == null) flowOf(false)
+                    else repo.observeIsClinicFirebaseAdmin(clinic.id)
+                }
+                .catch { handleFlowError(it) }
+                .collect { isAdmin ->
+                    _isFirebaseAdmin.value = isAdmin
+                }
+        }
+
+        viewModelScope.launch {
+            combine(selectedClinic, isFirebaseAdmin) { clinic, isAdmin -> clinic to isAdmin }
+                .collect { (clinic, isAdmin) ->
+                    if (isAdmin && clinic != null) {
+                        repo.syncClinicMembers(clinic.id, clinic.memberUids)
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _usersLoaded.value = false
+                    _storeUsers.value = emptyList()
+                    _activeStoreUser.value = null
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeStoreUsers(clinicId)
+                }
+                .catch { handleFlowError(it) }
+                .collect { list ->
+                    _storeUsers.value = list
+                    _usersLoaded.value = true
+                    val current = _activeStoreUser.value
+                    if (current != null) {
+                        val updated = list.firstOrNull { it.id == current.id }
+                        _activeStoreUser.value = if (updated != null && updated.active) updated else null
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _loaded.value = false
+                    _items.value = emptyList()
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeItems(clinicId)
+                }
+                .catch { handleFlowError(it) }
                 .collect { list ->
                     _items.value = list
                     _loaded.value = true
                     _syncError.value = null
                 }
         }
+
         viewModelScope.launch {
-            repo.observeTransactions()
-                .catch { _syncError.value = it.message ?: "Sync stopped. Check your connection." }
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _transactions.value = emptyList()
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeTransactions(clinicId)
+                }
+                .catch { handleFlowError(it) }
                 .collect { _transactions.value = it }
+        }
+
+        // Observe clinic deletion alerts for this signed-in Google account across all clinics.
+        viewModelScope.launch {
+            repo.observeClinicAlerts()
+                .catch { error ->
+                    val fs = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fs == null && error is CancellationException) throw error
+                }
+                .collect { alerts ->
+                    _clinicAlerts.value = alerts
+                    alerts.forEach { alert ->
+                        val key = "notified_clinic_alert_${alert.id}"
+                        if (!prefs.getBoolean(key, false)) {
+                            prefs.edit().putBoolean(key, true).apply()
+                            if (alert.actorUid != currentUserId) {
+                                NotificationHelper.notifyClinicDeleted(appContext, alert)
+                                _pendingDeletionPopup.value = alert
+                            }
+                        }
+                    }
+                }
+        }
+
+        // Watch stock IN/OUT movements across all clinics where this user is an Admin.
+        viewModelScope.launch {
+            combine(
+                myClinics,
+                _selectedClinicId,
+                isFirebaseAdmin,
+                activeStoreUser,
+                adminAlertsReadVersion,
+            ) { clinics, selectedId, isFbAdmin, activeUser, _ ->
+                clinics.filter { clinic ->
+                    clinic.ownerUid == currentUserId ||
+                        (clinic.id == selectedId && (isFbAdmin || activeUser?.isAdminRole == true))
+                }
+            }
+                .flatMapLatest { adminClinics ->
+                    if (adminClinics.isEmpty()) {
+                        flowOf(emptyList<Pair<Clinic, List<StockTransaction>>>())
+                    } else {
+                        val flows = adminClinics.take(10).map { clinic ->
+                            repo.observeTransactions(clinic.id)
+                                .map { txs -> clinic to txs }
+                                .catch { err ->
+                                    val fs = generateSequence(err) { it.cause }
+                                        .filterIsInstance<FirebaseFirestoreException>()
+                                        .firstOrNull()
+                                    if (fs == null && err is CancellationException) throw err
+                                    emit(clinic to emptyList())
+                                }
+                        }
+                        combine(flows) { it.toList() }
+                    }
+                }
+                .collect { clinicTxPairs ->
+                    processAdminStockFeed(clinicTxPairs)
+                }
+        }
+    }
+
+    private fun processAdminStockFeed(clinicTxPairs: List<Pair<Clinic, List<StockTransaction>>>) {
+        val currentActiveUser = _activeStoreUser.value
+        val feed = mutableListOf<AdminStockNotification>()
+
+        clinicTxPairs.forEach { (clinic, txs) ->
+            val initKey = "tx_init_${clinic.id}"
+            val baselineKey = "tx_baseline_ms_${clinic.id}"
+            val readKey = "tx_read_ms_${clinic.id}"
+            val seenKey = "seen_tx_ids_${clinic.id}"
+
+            val newestMs = txs.maxOfOrNull { it.timestamp?.toDate()?.time ?: 0L } ?: 0L
+            val isInitialized = prefs.getBoolean(initKey, false)
+            val seenIds = prefs.getStringSet(seenKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+            var baselineMs = prefs.getLong(baselineKey, 0L)
+            var readMs = prefs.getLong(readKey, -1L)
+
+            if (!isInitialized) {
+                prefs.edit()
+                    .putBoolean(initKey, true)
+                    .putLong(baselineKey, newestMs)
+                    .putLong(readKey, if (readMs >= 0L) readMs else newestMs)
+                    .putStringSet(seenKey, txs.take(200).mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet())
+                    .apply()
+                readMs = if (readMs >= 0L) readMs else newestMs
+            } else {
+                val newlyArrived = txs.filter { tx ->
+                    val txMs = tx.timestamp?.toDate()?.time ?: 0L
+                    tx.id.isNotBlank() && tx.id !in seenIds && (baselineMs == 0L || txMs >= baselineMs)
+                }
+                if (newlyArrived.isNotEmpty()) {
+                    val toNotify = newlyArrived.filter { tx ->
+                        !(currentActiveUser?.isAdminRole == true && tx.staffUserId == currentActiveUser.id)
+                    }
+                    toNotify.take(5).forEach { tx ->
+                        NotificationHelper.notifyStockMovement(appContext, clinic.name, tx)
+                    }
+                    newlyArrived.forEach { seenIds.add(it.id) }
+                    val trimmedSeen = if (seenIds.size > 250) {
+                        txs.take(200).mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
+                    } else seenIds
+                    baselineMs = maxOf(baselineMs, newestMs)
+                    prefs.edit()
+                        .putLong(baselineKey, baselineMs)
+                        .putStringSet(seenKey, trimmedSeen)
+                        .apply()
+                }
+                if (readMs < 0L) {
+                    readMs = baselineMs
+                    prefs.edit().putLong(readKey, readMs).apply()
+                }
+            }
+
+            txs.take(20).forEach { tx ->
+                val txMs = tx.timestamp?.toDate()?.time ?: 0L
+                val isSelfAdminTap = currentActiveUser?.isAdminRole == true && tx.staffUserId == currentActiveUser.id
+                val unread = !isSelfAdminTap && txMs > readMs
+                feed += AdminStockNotification(
+                    clinicId = clinic.id,
+                    clinicName = clinic.name,
+                    transaction = tx,
+                    unread = unread,
+                )
+            }
+        }
+
+        _adminStockAlerts.value = feed
+            .sortedByDescending { it.transaction.timestamp?.toDate()?.time ?: 0L }
+            .take(30)
+    }
+
+    fun markAdminStockAlertsRead() {
+        val editor = prefs.edit()
+        val now = System.currentTimeMillis()
+        val grouped = _adminStockAlerts.value.groupBy { it.clinicId }
+        _myClinics.value.forEach { clinic ->
+            val maxTx = grouped[clinic.id]?.maxOfOrNull { it.transaction.timestamp?.toDate()?.time ?: 0L } ?: 0L
+            editor.putLong("tx_read_ms_${clinic.id}", maxOf(now, maxTx))
+        }
+        editor.apply()
+        adminAlertsReadVersion.value += 1
+    }
+
+    fun dismissDeletionPopup() {
+        val alert = _pendingDeletionPopup.value ?: return
+        _pendingDeletionPopup.value = null
+        dismissClinicAlert(alert)
+    }
+
+    fun dismissClinicAlert(alert: ClinicAlert) {
+        if (_pendingDeletionPopup.value?.id == alert.id) {
+            _pendingDeletionPopup.value = null
+        }
+        viewModelScope.launch {
+            repo.dismissClinicAlert(alert.id)
+        }
+    }
+
+    private fun handleFlowError(error: Throwable) {
+        val fs = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fs == null && error is CancellationException) throw error
+        val root = fs ?: error
+        _syncError.value = root.message ?: "Sync stopped. Check your connection."
+    }
+
+    // ---- Clinic Selection & Lifecycle ------------------------------------------
+
+    fun selectClinic(clinicId: String) {
+        autoPickedClinic = true
+        sheet.value = null
+        unknownCode.value = null
+        _activeStoreUser.value = null
+        query.value = ""
+        filter.value = StockFilter.ALL
+        _selectedClinicId.value = clinicId
+        prefs.edit().putString("last_clinic_id", clinicId).apply()
+    }
+
+    fun clearSelectedClinic() {
+        autoPickedClinic = true
+        sheet.value = null
+        unknownCode.value = null
+        _activeStoreUser.value = null
+        _selectedClinicId.value = null
+        prefs.edit().remove("last_clinic_id").apply()
+    }
+
+    fun createClinic(
+        clinicName: String,
+        adminName: String,
+        adminPin: String,
+        onResult: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            repo.createClinic(clinicName, adminName, adminPin)
+                .onSuccess { (clinic, adminUser) ->
+                    selectClinic(clinic.id)
+                    _activeStoreUser.value = adminUser
+                    prefs.edit().putString("staff", adminUser.name).apply()
+                    eventChannel.send("${clinic.name} created. Join code: ${clinic.joinCode}")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not create clinic.") }
+        }
+    }
+
+    fun lookupCode(code: String, onResult: (Result<CodeLookupResult>) -> Unit) {
+        viewModelScope.launch {
+            onResult(repo.lookupCode(code))
+        }
+    }
+
+    fun acceptInvite(invite: ClinicInvite, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            repo.acceptInvite(invite)
+                .onSuccess { clinic ->
+                    selectClinic(clinic.id)
+                    eventChannel.send("Joined ${clinic.name} as ${invite.staffName}. Enter your PIN.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not accept invite.") }
+        }
+    }
+
+    fun joinClinicByCode(code: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            repo.joinClinicByCode(code)
+                .onSuccess { clinic ->
+                    selectClinic(clinic.id)
+                    eventChannel.send("Joined ${clinic.name}. Enter your PIN.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not join clinic.") }
+        }
+    }
+
+    fun deleteClinic(clinic: Clinic, onResult: (String?) -> Unit) {
+        val actorName = _activeStoreUser.value?.name.orEmpty()
+        viewModelScope.launch {
+            repo.deleteClinic(clinic, actorName)
+                .onSuccess {
+                    if (_selectedClinicId.value == clinic.id) {
+                        clearSelectedClinic()
+                    }
+                    eventChannel.send("${clinic.name} deleted.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not delete clinic.") }
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        viewModelScope.launch { eventChannel.send(message) }
+    }
+
+    // ---- PIN & Store User Management --------------------------------------------
+
+    fun unlockWithPin(pin: String): StoreUser? {
+        val digest = hashPin(pin)
+        val matched = _storeUsers.value.firstOrNull { it.active && it.pinHash == digest }
+        if (matched != null) {
+            _activeStoreUser.value = matched
+            prefs.edit().putString("staff", matched.name).apply()
+        }
+        return matched
+    }
+
+    fun lockSession() {
+        sheet.value = null
+        unknownCode.value = null
+        _activeStoreUser.value = null
+    }
+
+    fun createStoreUser(
+        name: String,
+        role: String,
+        pin: String,
+        onResult: (Result<StoreUser>) -> Unit,
+    ) {
+        val clinic = selectedClinic.value
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            repo.createStoreUser(clinic.id, clinic.name, name, role, pin)
+                .onSuccess { created ->
+                    eventChannel.send("Assigned ${created.name} · Invite ${created.inviteCode}")
+                    onResult(Result.success(created))
+                }
+                .onFailure { onResult(Result.failure(it)) }
+        }
+    }
+
+    fun regenerateUserInvite(user: StoreUser, onResult: (Result<String>) -> Unit) {
+        val clinic = selectedClinic.value
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            repo.regenerateUserInvite(clinic.id, clinic.name, user)
+                .onSuccess { code ->
+                    eventChannel.send("New invite code for ${user.name}: $code")
+                    onResult(Result.success(code))
+                }
+                .onFailure { onResult(Result.failure(it)) }
+        }
+    }
+
+    fun updateStoreUser(
+        user: StoreUser,
+        name: String,
+        role: String,
+        newPin: String?,
+        active: Boolean,
+        onResult: (String?) -> Unit,
+    ) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        viewModelScope.launch {
+            repo.updateStoreUser(clinicId, user.id, name, role, newPin, active, user.inviteCode)
+                .onSuccess {
+                    eventChannel.send("Updated $name.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not update user.") }
+        }
+    }
+
+    fun transferClinicAdmin(
+        targetUser: StoreUser,
+        leaveClinicAfterTransfer: Boolean,
+        onResult: (String?) -> Unit,
+    ) {
+        val clinic = selectedClinic.value ?: return onResult("No clinic selected.")
+        val outgoingUser = _activeStoreUser.value
+        viewModelScope.launch {
+            repo.transferClinicAdmin(
+                clinicId = clinic.id,
+                targetUser = targetUser,
+                outgoingUserId = outgoingUser?.id,
+                leaveClinicAfterTransfer = leaveClinicAfterTransfer,
+            ).onSuccess { leftClinic ->
+                if (leftClinic) {
+                    clearSelectedClinic()
+                    eventChannel.send("Transferred ${clinic.name} Admin to ${targetUser.name} and left clinic.")
+                } else {
+                    lockSession()
+                    eventChannel.send("Transferred ${clinic.name} Admin to ${targetUser.name}.")
+                }
+                onResult(null)
+            }.onFailure {
+                onResult(it.message ?: "Could not transfer Admin.")
+            }
         }
     }
 
@@ -127,12 +604,13 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun findByCode(code: String): InventoryItem? {
+        val clinicId = _selectedClinicId.value ?: return null
         val candidates = candidateCodes(code)
         for (c in candidates) {
             _items.value.firstOrNull { it.itemCode.equals(c, ignoreCase = true) }?.let { return it }
         }
         for (c in candidates) {
-            val remote = try { repo.getItem(c) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            val remote = try { repo.getItem(clinicId, c) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             if (remote != null) return remote
         }
         return null
@@ -146,12 +624,23 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Stock movement ----------------------------------------------------------------
     fun submitTransaction(item: InventoryItem, form: TxForm, onResult: (String?) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
         viewModelScope.launch {
+            val activeUser = _activeStoreUser.value
+            val resolvedStaff = activeUser?.name ?: form.staff
             repo.recordTransaction(
-                itemId = item.id, type = form.type, quantity = form.quantity, staffName = form.staff,
-                wardOrSupplier = form.wardOrSupplier, notes = form.notes, newBatch = form.batch,
+                clinicId = clinicId,
+                itemId = item.id,
+                type = form.type,
+                quantity = form.quantity,
+                staffName = resolvedStaff,
+                staffUserId = activeUser?.id.orEmpty(),
+                staffRole = activeUser?.role.orEmpty(),
+                wardOrSupplier = form.wardOrSupplier,
+                notes = form.notes,
+                newBatch = form.batch,
             ).onSuccess { newStock ->
-                prefs.edit().putString("staff", form.staff).apply()
+                prefs.edit().putString("staff", resolvedStaff).apply()
                 sheet.value = null
                 val verb = if (form.type == TxType.OUT) "Stock out" else "Stock in"
                 eventChannel.send("$verb recorded: ${form.quantity} x ${item.name}. $newStock on hand.")
@@ -162,24 +651,27 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Items ---------------------------------------------------------------------------
     fun createItem(item: InventoryItem, onResult: (String?) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
         viewModelScope.launch {
-            repo.createItem(item)
+            repo.createItem(clinicId, item)
                 .onSuccess { eventChannel.send("${item.name} added."); onResult(null) }
                 .onFailure { onResult(it.message) }
         }
     }
 
     fun updateItem(item: InventoryItem, onResult: (String?) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
         viewModelScope.launch {
-            repo.updateItem(item)
+            repo.updateItem(clinicId, item)
                 .onSuccess { eventChannel.send("${item.name} updated."); onResult(null) }
                 .onFailure { onResult(it.message) }
         }
     }
 
     fun seedSamples() {
+        val clinicId = _selectedClinicId.value ?: return
         viewModelScope.launch {
-            repo.seedSamples()
+            repo.seedSamples(clinicId)
                 .onSuccess { eventChannel.send("Loaded $it sample items.") }
                 .onFailure { eventChannel.send(it.message ?: "Could not load sample items.") }
         }
@@ -187,11 +679,12 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- CSV -------------------------------------------------------------------------------
     fun prepareExport(kind: ExportKind, onReady: (String) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return
         viewModelScope.launch {
             try {
                 val text = when (kind) {
                     ExportKind.INVENTORY -> CsvHelper.inventoryCsv(_items.value)
-                    ExportKind.TRANSACTIONS -> CsvHelper.transactionsCsv(repo.allTransactions())
+                    ExportKind.TRANSACTIONS -> CsvHelper.transactionsCsv(repo.allTransactions(clinicId))
                     ExportKind.TEMPLATE -> CsvHelper.template()
                 }
                 onReady(text)
@@ -207,7 +700,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!
+                    appContext.contentResolver.openOutputStream(uri, "wt")!!
                         .use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 }.isSuccess
             }
@@ -217,16 +710,15 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadImportFile(uri: Uri) {
         viewModelScope.launch {
-            val ctx = getApplication<Application>()
             val preview = withContext(Dispatchers.IO) {
                 val name = runCatching {
-                    ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    appContext.contentResolver.query(uri, null, null, null, null)?.use { c ->
                         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (c.moveToFirst() && i >= 0) c.getString(i) else null
                     }
                 }.getOrNull() ?: "selected file"
                 val text = runCatching {
-                    ctx.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    appContext.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 }.getOrNull()
                 if (text == null) ImportPreview(fileName = name, fatal = "The file could not be opened.")
                 else CsvHelper.parseInventory(text, name)
@@ -238,11 +730,12 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     fun clearImport() { importPreview.value = null }
 
     fun confirmImport() {
+        val clinicId = _selectedClinicId.value ?: return
         val preview = importPreview.value ?: return
         if (preview.valid.isEmpty() || importBusy.value) return
         viewModelScope.launch {
             importBusy.value = true
-            repo.importItems(preview.valid)
+            repo.importItems(clinicId, preview.valid)
                 .onSuccess { eventChannel.send("Imported $it items."); importPreview.value = null }
                 .onFailure { eventChannel.send(it.message ?: "Import failed.") }
             importBusy.value = false

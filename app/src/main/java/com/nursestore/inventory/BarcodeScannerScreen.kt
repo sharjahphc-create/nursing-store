@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FlashOff
-import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +50,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -99,13 +98,13 @@ fun BarcodeScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
     } else {
         val context = LocalContext.current
         Column(
-            Modifier.fillMaxSize().background(Palette.Ink).statusBarsPadding().navigationBarsPadding().padding(28.dp),
+            Modifier.fillMaxSize().background(Palette.Paper).statusBarsPadding().navigationBarsPadding().padding(28.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("Camera access is needed", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Text("Camera access is needed", style = MaterialTheme.typography.titleLarge, color = Palette.Ink)
             Text(
                 "The camera reads barcodes on packaging. Nothing is recorded or stored.",
-                color = Color.White.copy(alpha = 0.75f), modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
+                color = Palette.Muted, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
             )
             Button(onClick = { permission.launchPermissionRequest() }, shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth()) { Text("Allow camera") }
@@ -115,9 +114,9 @@ fun BarcodeScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                         Uri.fromParts("package", context.packageName, null)))
                 },
                 shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            ) { Text("Open app settings", color = Color.White) }
+            ) { Text("Open app settings") }
             OutlinedButton(onClick = onClose, shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Cancel", color = Color.White) }
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Cancel") }
         }
     }
 }
@@ -185,7 +184,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             val h = w * 0.62f
             val left = (size.width - w) / 2f
             val top = (size.height - h) / 2f - size.height * 0.04f
-            val dim = Color(0xAA000000)
+            val dim = ScannerScrim
             drawRect(dim, Offset.Zero, Size(size.width, top))
             drawRect(dim, Offset(0f, top + h), Size(size.width, size.height - top - h))
             drawRect(dim, Offset(0f, top), Size(left, h))
@@ -207,12 +206,14 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val chip = IconButtonDefaults.iconButtonColors(containerColor = Color(0x66000000), contentColor = Color.White)
+            val chip = IconButtonDefaults.iconButtonColors(containerColor = ScannerChipBackground, contentColor = Color.White)
             IconButton(onClick = onClose, colors = chip) { Icon(Icons.Outlined.Close, "Close scanner") }
             if (camera?.cameraInfo?.hasFlashUnit() != false) {
                 IconButton(onClick = { torchOn = !torchOn }, colors = chip) {
-                    Icon(if (torchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                        if (torchOn) "Turn flashlight off" else "Turn flashlight on")
+                    Icon(
+                        painterResource(if (torchOn) R.drawable.ic_flash_on else R.drawable.ic_flash_off),
+                        if (torchOn) "Turn flashlight off" else "Turn flashlight on",
+                    )
                 }
             }
         }
@@ -221,7 +222,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             "Hold the barcode inside the frame",
             color = Color.White, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 72.dp)
-                .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
+                .background(ScannerHintBackground, RoundedCornerShape(6.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }

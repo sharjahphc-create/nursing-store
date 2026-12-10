@@ -18,9 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -48,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -123,7 +122,7 @@ fun AddEditItemScreen(
                 singleLine = true, readOnly = isEdit, colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
                 supportingText = if (isEdit) ({ Text("The code identifies the item and can't be changed.") }) else null,
                 trailingIcon = if (!isEdit) ({
-                    IconButton(onClick = onScanCode) { Icon(Icons.Outlined.QrCodeScanner, "Scan barcode", tint = Palette.Scrub) }
+                    IconButton(onClick = onScanCode) { Icon(painterResource(R.drawable.ic_qr_code_scanner), "Scan barcode", tint = Palette.Scrub) }
                 }) else null,
             )
             OutlinedTextField(
@@ -178,7 +177,7 @@ fun AddEditItemScreen(
                 trailingIcon = {
                     Row {
                         if (expiry.isNotEmpty()) IconButton(onClick = { expiry = "" }) { Icon(Icons.Outlined.Close, "Clear date") }
-                        IconButton(onClick = { showPicker = true }) { Icon(Icons.Outlined.CalendarMonth, "Pick expiry date", tint = Palette.Scrub) }
+                        IconButton(onClick = { showPicker = true }) { Icon(painterResource(R.drawable.ic_calendar_month), "Pick expiry date", tint = Palette.Scrub) }
                     }
                 },
             )
@@ -209,7 +208,7 @@ fun AddEditItemScreen(
             shape = RoundedCornerShape(8.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
-            if (saving) CircularProgressIndicator(Modifier.heightIn(max = 20.dp), strokeWidth = 2.dp, color = Color.White)
+            if (saving) CircularProgressIndicator(Modifier.heightIn(max = 20.dp), strokeWidth = 2.dp, color = Palette.OnAccent)
             else Text(if (isEdit) "Save changes" else "Add item", style = MaterialTheme.typography.titleMedium)
         }
         }

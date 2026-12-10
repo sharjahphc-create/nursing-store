@@ -1,12 +1,19 @@
 package com.nursestore.inventory
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -14,14 +21,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.ImportExport
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -31,27 +38,44 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val transparentLight = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = transparentLight, navigationBarStyle = transparentLight)
-        setContent { NursingStoreTheme { AppRoot() } }
+        val autoBar = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = autoBar, navigationBarStyle = autoBar)
+        setContent { NursingStoreTheme { AppContent() } }
     }
 }
 
@@ -59,6 +83,7 @@ private object Routes {
     const val HOME = "home"
     const val HISTORY = "history"
     const val DATA = "data"
+    const val USERS = "users"
     const val SCAN = "scan/{purpose}"
     const val EDIT = "edit?itemId={itemId}&code={code}"
     fun scan(purpose: String) = "scan/$purpose"
@@ -71,16 +96,173 @@ private object Routes {
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private data class Tab(
+    val route: String,
+    val label: String,
+    @DrawableRes val iconOutlined: Int,
+    @DrawableRes val iconFilled: Int,
+)
 
-private val tabs = listOf(
-    Tab(Routes.HOME, "Stock", Icons.Outlined.Inventory2),
-    Tab(Routes.HISTORY, "History", Icons.Outlined.History),
-    Tab(Routes.DATA, "Data", Icons.Outlined.ImportExport),
+private val staffTabs = listOf(
+    Tab(Routes.HOME, "Stock", R.drawable.ic_inventory_outlined, R.drawable.ic_inventory_filled),
+    Tab(Routes.HISTORY, "History", R.drawable.ic_history_outlined, R.drawable.ic_history_filled),
+    Tab(Routes.DATA, "Data", R.drawable.ic_import_export_outlined, R.drawable.ic_import_export_filled),
+)
+
+private val adminTabs = staffTabs + Tab(
+    Routes.USERS,
+    "Users",
+    R.drawable.ic_group_outlined,
+    R.drawable.ic_group_filled,
 )
 
 @Composable
-private fun AppRoot(vm: InventoryViewModel = viewModel()) {
+private fun AppContent() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        key(user.uid) {
+            AuthenticatedRoot(
+                currentUserId = user.uid,
+                googleEmail = user.email,
+                googleDisplayName = user.displayName,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedRoot(
+    currentUserId: String,
+    googleEmail: String?,
+    googleDisplayName: String?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val vm: InventoryViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                InventoryViewModel(
+                    appContext = app.applicationContext,
+                    repo = FirestoreRepository(db, Firebase.auth),
+                    currentUserId = currentUserId,
+                )
+            }
+        },
+    )
+
+    val selectedClinic by vm.selectedClinic.collectAsStateWithLifecycle()
+    val activeUser by vm.activeStoreUser.collectAsStateWithLifecycle()
+    val pendingDeletionPopup by vm.pendingDeletionPopup.collectAsStateWithLifecycle()
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(currentUserId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            val notifPrefs = context.getSharedPreferences("nursing_notif_prefs", Context.MODE_PRIVATE)
+            val alreadyAsked = notifPrefs.getBoolean("asked_$currentUserId", false)
+            if (!granted && !alreadyAsked) {
+                notifPrefs.edit().putBoolean("asked_$currentUserId", true).apply()
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    pendingDeletionPopup?.let { alert ->
+        val itemsLabel = if (alert.itemCount == 1) "1 item" else "${alert.itemCount} items"
+        AlertDialog(
+            onDismissRequest = vm::dismissDeletionPopup,
+            icon = {
+                Icon(
+                    painterResource(R.drawable.ic_notifications_active),
+                    contentDescription = null,
+                    tint = Palette.Low,
+                )
+            },
+            title = { Text("Inventory Database Deleted") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${alert.actorDisplay} deleted ${alert.clinicName}'s inventory database ($itemsLabel).",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "You have been notified because you were a member of this clinic.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = vm::dismissDeletionPopup,
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Low),
+                    modifier = Modifier.testTag("dismiss_deleted_clinic_popup_button"),
+                ) {
+                    Text("OK, Dismiss")
+                }
+            },
+        )
+    }
+
+    val clinic = selectedClinic
+    val userPin = activeUser
+    when {
+        clinic == null -> {
+            ClinicSelectorScreen(
+                vm = vm,
+                googleEmail = googleEmail,
+                googleDisplayName = googleDisplayName,
+                onSignOutGoogle = {
+                    vm.clearSelectedClinic()
+                    signOutGoogle(credentialManager, scope)
+                },
+            )
+        }
+        userPin == null -> {
+            key(clinic.id) {
+                PinLockScreen(
+                    vm = vm,
+                    clinic = clinic,
+                    googleEmail = googleEmail,
+                    onSwitchClinic = vm::clearSelectedClinic,
+                    onSignOutGoogle = {
+                        vm.clearSelectedClinic()
+                        signOutGoogle(credentialManager, scope)
+                    },
+                )
+            }
+        }
+        else -> {
+            key(clinic.id, userPin.id) {
+                AppRoot(vm = vm, clinic = clinic, activeUser = userPin)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUser) {
     val nav = rememberNavController()
     val snackbar = remember { SnackbarHostState() }
     val entry by nav.currentBackStackEntryAsState()
@@ -88,6 +270,7 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
 
     LaunchedEffect(Unit) { vm.events.collect { snackbar.showSnackbar(it) } }
 
+    val tabs = if (activeUser.isAdminRole) adminTabs else staffTabs
     val onTabs = tabs.any { it.route == route }
     val fullscreen = route == Routes.SCAN
 
@@ -101,8 +284,9 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
                     HorizontalDivider(color = Palette.Rule)
                     NavigationBar(containerColor = Palette.Surface, tonalElevation = 0.dp) {
                         tabs.forEach { t ->
+                            val isSelected = route == t.route
                             NavigationBarItem(
-                                selected = route == t.route,
+                                selected = isSelected,
                                 onClick = {
                                     nav.navigate(t.route) {
                                         popUpTo(Routes.HOME) { saveState = true }
@@ -110,12 +294,19 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
                                         restoreState = true
                                     }
                                 },
-                                icon = { Icon(t.icon, contentDescription = null) },
+                                icon = {
+                                    Icon(
+                                        painterResource(if (isSelected) t.iconFilled else t.iconOutlined),
+                                        contentDescription = null,
+                                    )
+                                },
                                 label = { Text(t.label) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Palette.ScrubDeep, selectedTextColor = Palette.ScrubDeep,
+                                    selectedIconColor = Palette.Scrub,
+                                    selectedTextColor = Palette.Scrub,
                                     indicatorColor = Palette.ScrubTint,
-                                    unselectedIconColor = Palette.Muted, unselectedTextColor = Palette.Muted,
+                                    unselectedIconColor = Palette.Muted,
+                                    unselectedTextColor = Palette.Muted,
                                 ),
                             )
                         }
@@ -136,9 +327,9 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
                     )
                     ExtendedFloatingActionButton(
                         onClick = { nav.navigate(Routes.scan("lookup")) },
-                        icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
+                        icon = { Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null) },
                         text = { Text("Scan barcode") },
-                        containerColor = Palette.Scrub, contentColor = androidx.compose.ui.graphics.Color.White,
+                        containerColor = Palette.Scrub, contentColor = Palette.OnAccent,
                         shape = RoundedCornerShape(10.dp),
                         elevation = FloatingActionButtonDefaults.elevation(2.dp, 2.dp, 2.dp, 2.dp),
                     )
@@ -149,7 +340,9 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
         NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.fillMaxSize()) {
             composable(Routes.HOME) {
                 HomeScreen(
-                    vm = vm, padding = inner,
+                    vm = vm,
+                    clinicName = clinic.name,
+                    padding = inner,
                     onScan = { nav.navigate(Routes.scan("lookup")) },
                     onEdit = { nav.navigate(Routes.edit(itemId = it)) },
                     onRegister = { nav.navigate(Routes.edit(code = it)) },
@@ -157,6 +350,9 @@ private fun AppRoot(vm: InventoryViewModel = viewModel()) {
             }
             composable(Routes.HISTORY) { HistoryScreen(vm, inner) }
             composable(Routes.DATA) { DataScreen(vm, inner) }
+            if (activeUser.isAdminRole) {
+                composable(Routes.USERS) { UsersScreen(vm, clinic, inner) }
+            }
             composable(
                 Routes.SCAN,
                 arguments = listOf(navArgument("purpose") { type = NavType.StringType }),

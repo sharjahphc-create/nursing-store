@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "Clinic": {
+      "title": "Clinic",
+      "description": "An isolated clinic workspace with its own admin, staff PINs, inventory, and transactions.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "joinCode": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "joinCode", "ownerUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "ClinicCode": {
+      "title": "ClinicCode",
+      "description": "Lookup index mapping a clinic joinCode to its clinicId and clinicName.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string" },
+        "clinicName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "clinicName", "ownerUid", "createdAt"]
+    },
+    "ClinicInvite": {
+      "title": "ClinicInvite",
+      "description": "Personal user invite code linking a staff/admin profile slot in a specific clinic to the invited user upon acceptance.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "clinicName": { "type": "string" },
+        "storeUserId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "ownerUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED"] },
+        "acceptedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "clinicId", "clinicName", "storeUserId", "staffName", "role", "ownerUid", "status", "acceptedByUid", "createdAt", "updatedAt"]
+    },
+    "ClinicMember": {
+      "title": "ClinicMember",
+      "description": "Device/Google user membership record inside a clinic.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "joinCode": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "joinCode", "joinedAt"]
+    },
+    "StoreUser": {
+      "title": "StoreUser",
+      "description": "An assigned Admin or Staff member identified by a personal 4-digit PIN and invite status within a clinic.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "pinHash": { "type": "string" },
+        "active": { "type": "boolean" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "inviteStatus": { "type": "string", "enum": ["PENDING", "ACCEPTED"] },
+        "acceptedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "role", "pinHash", "active", "clinicId", "memberUids", "createdByUid", "inviteCode", "inviteStatus", "acceptedByUid", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "A medical or nursing supply item belonging to a specific clinic.",
+      "type": "object",
+      "properties": {
+        "itemCode": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "unitOfMeasure": { "type": "string" },
+        "currentStock": { "type": "integer" },
+        "reorderLevel": { "type": "integer" },
+        "batchNumber": { "type": "string" },
+        "expiryDate": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "lastUpdated": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemCode", "name", "category", "unitOfMeasure", "currentStock", "reorderLevel", "batchNumber", "expiryDate", "clinicId", "memberUids", "lastUpdated"]
+    },
+    "StockTransaction": {
+      "title": "StockTransaction",
+      "description": "Append-only stock IN/OUT audit record within a clinic.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string" },
+        "itemCode": { "type": "string" },
+        "itemName": { "type": "string" },
+        "type": { "type": "string", "enum": ["IN", "OUT"] },
+        "quantity": { "type": "integer" },
+        "staffName": { "type": "string" },
+        "staffUserId": { "type": "string" },
+        "staffRole": { "type": "string", "enum": ["ADMIN", "STAFF", ""] },
+        "wardOrSupplier": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string" }
+      },
+      "required": ["itemId", "itemCode", "itemName", "type", "quantity", "staffName", "staffUserId", "staffRole", "wardOrSupplier", "clinicId", "memberUids", "timestamp", "notes"]
+    },
+    "ClinicAlert": {
+      "title": "ClinicAlert",
+      "description": "Notification record delivered to clinic members when a clinic inventory database is deleted by an Admin.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["CLINIC_DELETED"] },
+        "clinicId": { "type": "string" },
+        "clinicName": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "recipientUids": { "type": "array" },
+        "dismissedByUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "clinicId", "clinicName", "actorUid", "actorName", "actorEmail", "itemCount", "recipientUids", "dismissedByUids", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/Clinic" },
+      "description": "Clinic metadata and authorized Google member UIDs."
+    },
+    "/clinic_codes/{joinCode}": {
+      "schema": { "$ref": "#/entities/ClinicCode" },
+      "description": "Join code lookup index for joining a clinic."
+    },
+    "/clinic_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/ClinicInvite" },
+      "description": "Personal user invite lookup index assigning an invited user to a clinic."
+    },
+    "/clinic_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/ClinicAlert" },
+      "description": "Clinic deletion alerts delivered to all members of the deleted clinic."
+    },
+    "/clinics/{clinicId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/ClinicMember" },
+      "description": "Clinic membership and Firebase Admin role."
+    },
+    "/clinics/{clinicId}/store_users/{userId}": {
+      "schema": { "$ref": "#/entities/StoreUser" },
+      "description": "Clinic-scoped Staff and Admin PIN profiles."
+    },
+    "/clinics/{clinicId}/inventory_items/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Clinic-scoped inventory items."
+    },
+    "/clinics/{clinicId}/stock_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/StockTransaction" },
+      "description": "Clinic-scoped append-only stock audit log."
+    }
+  }
+}

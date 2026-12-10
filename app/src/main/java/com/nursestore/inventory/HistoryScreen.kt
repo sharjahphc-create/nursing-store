@@ -90,7 +90,10 @@ fun HistoryScreen(vm: InventoryViewModel, padding: PaddingValues) {
                                 color = Palette.Muted, modifier = Modifier.width(46.dp).padding(top = 2.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(t.itemName, style = MaterialTheme.typography.titleSmall)
-                                Text(t.staffName, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                                val who = if (t.staffRole.isNotBlank()) {
+                                    "${t.staffName} · ${if (t.staffRole == UserRole.ADMIN) "Admin" else "Staff"}"
+                                } else t.staffName
+                                Text(who, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                                 if (t.wardOrSupplier.isNotBlank()) {
                                     Text(if (isIn) "From ${t.wardOrSupplier}" else "To ${t.wardOrSupplier}",
                                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted)

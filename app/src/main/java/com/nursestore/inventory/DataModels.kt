@@ -1,6 +1,11 @@
 package com.nursestore.inventory
 
+import androidx.annotation.Keep
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
@@ -13,9 +18,82 @@ object TxType {
     const val OUT = "OUT"
 }
 
-/** Firestore collection: inventory_items. Document ID = sanitised itemCode. */
+object UserRole {
+    const val ADMIN = "ADMIN"
+    const val STAFF = "STAFF"
+}
+
+object InviteStatus {
+    const val PENDING = "PENDING"
+    const val ACCEPTED = "ACCEPTED"
+}
+
+object AlertType {
+    const val CLINIC_DELETED = "CLINIC_DELETED"
+}
+
+/** Firestore collection: clinic_alerts/{alertId}. Deletion notifications delivered to clinic members. */
+@Keep
+@IgnoreExtraProperties
+data class ClinicAlert(
+    @DocumentId val id: String = "",
+    val type: String = AlertType.CLINIC_DELETED,
+    val clinicId: String = "",
+    val clinicName: String = "",
+    val actorUid: String = "",
+    val actorName: String = "",
+    val actorEmail: String = "",
+    val itemCount: Int = 0,
+    val recipientUids: List<String> = emptyList(),
+    val dismissedByUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+) {
+    val actorDisplay: String
+        get() = when {
+            actorName.isNotBlank() && actorEmail.isNotBlank() && !actorName.equals(actorEmail, ignoreCase = true) ->
+                "$actorName ($actorEmail)"
+            actorName.isNotBlank() -> actorName
+            actorEmail.isNotBlank() -> actorEmail
+            else -> "Clinic Admin"
+        }
+}
+
+/** Firestore collection: clinics/{clinicId}. Isolated clinic workspace. */
+@Keep
+@IgnoreExtraProperties
+data class Clinic(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val joinCode: String = "",
+    val ownerUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+/** Firestore collection: clinic_invites/{inviteCode}. Personal user invite for a specific clinic. */
+@Keep
+@IgnoreExtraProperties
+data class ClinicInvite(
+    @DocumentId val id: String = "",
+    val inviteCode: String = "",
+    val clinicId: String = "",
+    val clinicName: String = "",
+    val storeUserId: String = "",
+    val staffName: String = "",
+    val role: String = UserRole.STAFF,
+    val ownerUid: String = "",
+    val status: String = InviteStatus.PENDING,
+    val acceptedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+/** Firestore subcollection: clinics/{clinicId}/inventory_items. Document ID = sanitised itemCode. */
+@Keep
+@IgnoreExtraProperties
 data class InventoryItem(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val itemCode: String = "",
     val name: String = "",
     val category: String = "Consumables",
@@ -24,22 +102,52 @@ data class InventoryItem(
     val reorderLevel: Int = 0,
     val batchNumber: String = "",
     val expiryDate: String = "", // YYYY-MM-DD, blank when not applicable
-    val lastUpdated: Timestamp? = null,
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val lastUpdated: Timestamp? = null,
 )
 
-/** Firestore collection: stock_transactions. Append-only audit trail. */
+/** Firestore subcollection: clinics/{clinicId}/stock_transactions. Append-only audit trail. */
+@Keep
+@IgnoreExtraProperties
 data class StockTransaction(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val itemId: String = "",
     val itemCode: String = "",
     val itemName: String = "",
     val type: String = TxType.OUT,
     val quantity: Int = 0,
     val staffName: String = "",
+    val staffUserId: String = "",
+    val staffRole: String = "",
     val wardOrSupplier: String = "",
-    val timestamp: Timestamp? = null,
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val timestamp: Timestamp? = null,
     val notes: String = "",
 )
+
+/** Firestore subcollection: clinics/{clinicId}/store_users. Assigned Admin and Staff users identified by personal PIN. */
+@Keep
+@IgnoreExtraProperties
+data class StoreUser(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val role: String = UserRole.STAFF,
+    val pinHash: String = "",
+    val active: Boolean = true,
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdByUid: String = "",
+    val inviteCode: String = "",
+    val inviteStatus: String = InviteStatus.ACCEPTED,
+    val acceptedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val isAdminRole: Boolean get() = role == UserRole.ADMIN
+    val isPendingInvite: Boolean get() = inviteStatus == InviteStatus.PENDING && inviteCode.isNotBlank()
+}
 
 enum class ExpiryState { NONE, OK, SOON, EXPIRED }
 
@@ -59,8 +167,15 @@ fun InventoryItem.expiryState(today: LocalDate = LocalDate.now(), soonDays: Long
     }
 }
 
-/** Firestore document IDs cannot contain '/'. */
-fun docIdFor(code: String): String = code.trim().replace("/", "_")
+/** Firestore document IDs matched against ^[a-zA-Z0-9_-]+$. */
+fun docIdFor(code: String): String =
+    code.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "item" }.take(128)
+
+/** Deterministic SHA-256 hex digest for 6-digit user PINs / Staff IDs. */
+fun hashPin(pin: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(pin.trim().toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
 
 /**
  * A scanned value may be a plain EAN/UPC/SKU or a GS1 DataMatrix string ("01" + 14-digit GTIN + ...).

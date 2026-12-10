@@ -150,7 +150,7 @@ private fun PreviewPanel(p: ImportPreview, busy: Boolean, onImport: () -> Unit, 
                 enabled = p.valid.isNotEmpty() && !busy, onClick = onImport,
                 shape = RoundedCornerShape(6.dp), modifier = Modifier.heightIn(min = 44.dp),
             ) {
-                if (busy) CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp, color = Color.White)
+                if (busy) CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp, color = Palette.OnAccent)
                 else Text("Import ${p.valid.size} items")
             }
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
