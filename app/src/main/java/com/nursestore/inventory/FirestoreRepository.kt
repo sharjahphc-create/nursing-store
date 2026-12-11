@@ -1576,6 +1576,9 @@ class FirestoreRepository(
                     b.copy(quantity = (bSnap.getLong("quantity") ?: 0L).toInt())
                 } else null
             }.toMutableList()
+            if (liveBatches.isNotEmpty() && liveBatches.sumOf { it.quantity } != current) {
+                throw InventoryException("Tracked batch quantities do not match the item balance. Reconcile this item before changing stock.")
+            }
 
             val snapBatch = (snap.getString("batchNumber") ?: "").trim()
             val snapExpiry = (snap.getString("expiryDate") ?: "").trim()
@@ -1638,6 +1641,9 @@ class FirestoreRepository(
                             batch.effectiveExpiryDate.takeIf { it.isNotBlank() }?.let { "Exp $it" },
                         ).joinToString(" · ")
                         remainingToDeduct -= take
+                    }
+                    if (remainingToDeduct > 0) {
+                        throw InventoryException("Tracked batch quantities are insufficient for this movement. Reconcile the batches and try again.")
                     }
                     auditBatchNote = deductedLabels.filter { it.isNotBlank() }.joinToString(", ")
                 } else {
