@@ -1402,7 +1402,7 @@ class FirestoreRepository(
                     }
                 }
             }
-            if (workingBatches.sumOf { it.quantity } != currentStock) {
+            if (workingBatches.sumOf { it.quantity.toLong() } != currentStock.toLong()) {
                 throw InventoryException("Tracked batch quantities do not match the item balance. Reconcile this item before receiving another batch.")
             }
 
@@ -1452,7 +1452,7 @@ class FirestoreRepository(
                 batchMovements += mapOf("batchId" to created.id, "batchNumber" to cleanBatchNo, "quantityBefore" to 0, "quantityAfter" to created.quantity, "quantityChanged" to created.quantity, "changeType" to "BATCH_CREATED_IN")
             }
 
-            val totalStock = workingBatches.sumOf { it.quantity }.coerceIn(0, 10_000_000)
+            val totalStock = workingBatches.sumOf { it.quantity.toLong() }.coerceIn(0L, 10_000_000L).toInt()
             val fefoPrimary = pickFefoSummaryBatch(workingBatches)
 
             val itemUpdates = mutableMapOf<String, Any>(
@@ -1615,7 +1615,7 @@ class FirestoreRepository(
                     b.copy(quantity = (bSnap.getLong("quantity") ?: 0L).toInt())
                 } else null
             }.toMutableList()
-            if (liveBatches.isNotEmpty() && liveBatches.sumOf { it.quantity } != current) {
+            if (liveBatches.isNotEmpty() && liveBatches.sumOf { it.quantity.toLong() } != current.toLong()) {
                 throw InventoryException("Tracked batch quantities do not match the item balance. Reconcile this item before changing stock.")
             }
 
@@ -1729,7 +1729,7 @@ class FirestoreRepository(
                     }
                 }
 
-                updatedStock = liveBatches.sumOf { it.quantity }.coerceIn(0, 10_000_000)
+                updatedStock = liveBatches.sumOf { it.quantity.toLong() }.coerceIn(0L, 10_000_000L).toInt()
                 changes["currentStock"] = updatedStock
                 val fefo = pickFefoSummaryBatch(liveBatches)
                 if (fefo != null) {
