@@ -550,6 +550,27 @@ class FirestoreRepository(
             }
     }
 
+    fun observeAuditLogs(clinicId: String): Flow<List<InventoryAuditLog>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
+        return auditRef(clinicId)
+            .whereArrayContains("memberUids", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(InventoryAuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.timestamp ?: Timestamp(0, 0) }
+                    .take(1000)
+            }
+            .catch { error ->
+                val fs = unwrapFirestoreError(error)
+                if (fs == null && error is CancellationException) throw error
+                if (auth.currentUser != null) {
+                    handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/inventory_audit_logs")
+                }
+                throw (fs ?: error)
+            }
+    }
+
     fun observeStoreUsers(clinicId: String): Flow<List<StoreUser>> {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
