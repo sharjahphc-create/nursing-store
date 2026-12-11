@@ -85,11 +85,14 @@ async function eligibleUsers(clinicId, uid, isClinicAdmin) {
   const snap = isClinicAdmin
     ? await usersRef.get()
     : await usersRef.where("memberUids", "array-contains", uid).get();
-  const active = snap.docs.filter((doc) => doc.get("active") === true);
-  if (isClinicAdmin) return active;
-  const personal = active.filter((doc) => doc.get("acceptedByUid") === uid);
-  if (personal.length > 0) return personal;
-  return active.filter((doc) => doc.get("acceptedByUid") === "" && doc.get("role") === "STAFF");
+  if (isClinicAdmin) return snap.docs.filter((doc) => doc.get("active") === true);
+  const personalProfiles = snap.docs.filter((doc) => doc.get("acceptedByUid") === uid);
+  if (personalProfiles.length > 0) {
+    return personalProfiles.filter((doc) => doc.get("active") === true);
+  }
+  return snap.docs.filter((doc) =>
+    doc.get("active") === true && doc.get("acceptedByUid") === "" && doc.get("role") === "STAFF"
+  );
 }
 
 async function verifyOne(clinicId, userDoc, pin) {
