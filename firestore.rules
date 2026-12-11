@@ -587,8 +587,7 @@ service cloud.firestore {
           && isValidId(txId)
           && isValidStockTransaction(incoming(), clinicId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
-        // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
-        // Detailed inventory_audit_logs remain immutable and preserve the audit record.
+        // Stock movement deletion is allowed only while the clinic is explicitly being destroyed.
         allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
     }
