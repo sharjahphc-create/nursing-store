@@ -1054,22 +1054,32 @@ class FirestoreRepository(
                 val before = t.get(itemRef)
                 if (!before.exists()) throw InventoryException("This item no longer exists.")
                 val oldValues = mapOf<String, Any>(
+                    "barcode" to before.getString("barcode").orEmpty(),
                     "name" to before.getString("name").orEmpty(),
                     "brand" to before.getString("brand").orEmpty(),
+                    "description" to before.getString("description").orEmpty(),
+                    "packageSize" to before.getString("packageSize").orEmpty(),
                     "category" to before.getString("category").orEmpty(),
                     "unitOfMeasure" to before.getString("unitOfMeasure").orEmpty(),
                     "reorderLevel" to (before.getLong("reorderLevel") ?: 0L).toInt(),
                     "batchNumber" to before.getString("batchNumber").orEmpty(),
+                    "mfgDate" to before.getString("mfgDate").orEmpty(),
                     "expiryDate" to before.getString("expiryDate").orEmpty(),
+                    "discontinued" to (before.getBoolean("discontinued") ?: false),
                 )
                 val newValues = mapOf<String, Any>(
+                    "barcode" to updates["barcode"].toString(),
                     "name" to updates["name"].toString(),
                     "brand" to updates["brand"].toString(),
+                    "description" to updates["description"].toString(),
+                    "packageSize" to updates["packageSize"].toString(),
                     "category" to updates["category"].toString(),
                     "unitOfMeasure" to updates["unitOfMeasure"].toString(),
                     "reorderLevel" to (updates["reorderLevel"] as Int),
                     "batchNumber" to updates["batchNumber"].toString(),
+                    "mfgDate" to updates["mfgDate"].toString(),
                     "expiryDate" to updates["expiryDate"].toString(),
+                    "discontinued" to (updates["discontinued"] as? Boolean ?: (before.getBoolean("discontinued") ?: false)),
                 )
                 t.update(itemRef, updates)
                 t.set(auditLog, mapOf(
