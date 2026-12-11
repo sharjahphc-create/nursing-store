@@ -60,6 +60,7 @@ fun PinLockScreen(
     val usersLoaded by vm.usersLoaded.collectAsStateWithLifecycle()
     val sessionInitializationComplete by vm.sessionInitializationComplete.collectAsStateWithLifecycle()
     val syncError by vm.syncError.collectAsStateWithLifecycle()
+    var isPinVerifying by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -97,6 +98,7 @@ fun PinLockScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
+                    enabled = !isPinVerifying,
                     onClick = onSwitchClinic,
                     modifier = Modifier.testTag("switch_clinic_button"),
                 ) {
@@ -105,6 +107,7 @@ fun PinLockScreen(
                     Text("Clinics")
                 }
                 TextButton(
+                    enabled = !isPinVerifying,
                     onClick = onSignOutGoogle,
                     modifier = Modifier.testTag("sign_out_google_button"),
                 ) {
@@ -180,7 +183,13 @@ fun PinLockScreen(
                     PinPadCard(
                         clinicName = clinic.name,
                         activeUserCount = users.count { it.active },
-                        onSubmitPin = { pin, onResult -> vm.unlockWithPin(pin, onResult) },
+                        onSubmitPin = { pin, onResult ->
+                            isPinVerifying = true
+                            vm.unlockWithPin(pin) { result ->
+                                isPinVerifying = false
+                                onResult(result)
+                            }
+                        },
                     )
                 } else {
                     Surface(
