@@ -25,21 +25,18 @@ service cloud.firestore {
       return arr is list && arr.size() >= 1 && arr.size() <= 50 && arr[0] is string;
     }
 
+    // Membership documents are the single source of truth for clinic access.
+    // Per-document memberUids arrays are query indexes only; they never grant access.
     function isClinicMember(clinicId) {
-      return isSignedIn() && (
-        exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) ||
-        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
-          request.auth.uid in get(/databases/$(database)/documents/clinics/$(clinicId)).data.memberUids)
-      );
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role in ['ADMIN', 'STAFF'];
     }
 
     function isClinicAdmin(clinicId) {
-      return isSignedIn() && (
-        (exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN') ||
-        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
-          get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid)
-      );
+      return isClinicMember(clinicId)
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN';
     }
 
     function isValidClinic(data) {
@@ -390,8 +387,8 @@ service cloud.firestore {
     }
 
     match /clinics/{clinicId} {
-      allow get: if isSignedIn() && isValidId(clinicId) && (request.auth.uid in existing().memberUids);
-      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+      allow get: if isSignedIn() && isValidId(clinicId) && isClinicMember(clinicId);
+      allow list: if isSignedIn() && isClinicMember(clinicId);
       allow create: if isSignedIn()
         && isValidId(clinicId)
         && isValidClinic(incoming())
@@ -465,8 +462,8 @@ service cloud.firestore {
       }
 
       match /store_users/{userId} {
-        allow get: if isSignedIn() && isValidId(userId) && (isClinicAdmin(clinicId) || (request.auth.uid in existing().memberUids && existing().active == true));
-        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow get: if isSignedIn() && isValidId(userId) && isClinicMember(clinicId) && (isClinicAdmin(clinicId) || (request.auth.uid in existing().memberUids && existing().active == true));
+        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidStoreUser(incoming(), clinicId)
@@ -653,7 +650,7 @@ service cloud.firestore {
 
       match /stock_transactions/{txId} {
         allow get: if isSignedIn() && isValidId(txId) && isClinicMember(clinicId);
-        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
         allow create: if isSignedIn()
           && isValidId(txId)
           && isClinicMember(clinicId)
