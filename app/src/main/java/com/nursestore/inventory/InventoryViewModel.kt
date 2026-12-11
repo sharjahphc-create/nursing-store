@@ -82,7 +82,6 @@ class InventoryViewModel(
 
     private val _selectedClinicId = MutableStateFlow<String?>(prefs.getString("last_clinic_id", null))
     private var autoPickedClinic = false
-    private val pinMigrationStarted = mutableSetOf<String>()
 
     val selectedClinic: StateFlow<Clinic?> = combine(myClinics, _selectedClinicId) { list, id ->
         if (id == null) null else list.firstOrNull { it.id == id }
@@ -262,17 +261,6 @@ class InventoryViewModel(
                 .catch { handleFlowError(it) }
                 .collect { isAdmin ->
                     _isFirebaseAdmin.value = isAdmin
-                    val clinicId = selectedClinic.value?.id
-                    if (isAdmin && !clinicId.isNullOrBlank() && pinMigrationStarted.add(clinicId)) {
-                        repo.migrateLegacyPinCredentials(clinicId)
-                            .onSuccess { migrated ->
-                                if (migrated > 0) eventChannel.send("Secured $migrated legacy staff PIN credential(s).")
-                            }
-                            .onFailure { error ->
-                                pinMigrationStarted.remove(clinicId)
-                                eventChannel.send("PIN security migration could not finish: ${error.message ?: "try again later"}.")
-                            }
-                    }
                 }
         }
 
@@ -622,6 +610,12 @@ class InventoryViewModel(
 
     fun notifyMessage(message: String) {
         viewModelScope.launch { eventChannel.send(message) }
+    }
+
+    fun migrateLegacyPinCredentials(clinicId: String, onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch {
+            repo.migrateLegacyPinCredentials(clinicId).also(onResult)
+        }
     }
 
     // ---- PIN & Store User Management --------------------------------------------
