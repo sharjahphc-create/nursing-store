@@ -1712,10 +1712,29 @@ class FirestoreRepository(
                     }
                     if (matchingBatch != null) {
                         val newBatchQty = matchingBatch.quantity + quantity
-                        batchMovements += mapOf("batchId" to matchingBatch.id, "batchNumber" to matchingBatch.batchNumber, "batchNumberBefore" to matchingBatch.batchNumber, "batchNumberAfter" to matchingBatch.batchNumber, "mfgDateBefore" to matchingBatch.mfgDate, "mfgDateAfter" to newMfg.ifBlank { matchingBatch.mfgDate }, "expiryDateBefore" to matchingBatch.effectiveExpiryDate, "expiryDateAfter" to normalizedExpiry.ifBlank { cleanBb }.ifBlank { matchingBatch.effectiveExpiryDate }, "quantityBefore" to matchingBatch.quantity, "quantityAfter" to newBatchQty, "quantityChanged" to quantity, "changeType" to "IN")
+                        val updatedMfg = cleanMfg.ifBlank { matchingBatch.mfgDate }
+                        val updatedExp = normalizedExpiry.ifBlank { matchingBatch.expiryDate }
+                        val updatedBb = cleanBb.ifBlank { matchingBatch.bestBeforeDate }
+                        batchMovements += mapOf(
+                            "batchId" to matchingBatch.id,
+                            "batchNumber" to matchingBatch.batchNumber,
+                            "batchNumberBefore" to matchingBatch.batchNumber,
+                            "batchNumberAfter" to matchingBatch.batchNumber,
+                            "mfgDateBefore" to matchingBatch.mfgDate,
+                            "mfgDateAfter" to updatedMfg,
+                            "expiryDateBefore" to matchingBatch.effectiveExpiryDate,
+                            "expiryDateAfter" to updatedExp.ifBlank { updatedBb }.ifBlank { matchingBatch.effectiveExpiryDate },
+                            "quantityBefore" to matchingBatch.quantity,
+                            "quantityAfter" to newBatchQty,
+                            "quantityChanged" to quantity,
+                            "changeType" to "IN",
+                        )
                         t.update(
                             batchesRef(clinicId).document(matchingBatch.id),
                             mapOf(
+                                "mfgDate" to updatedMfg,
+                                "expiryDate" to updatedExp,
+                                "bestBeforeDate" to updatedBb,
                                 "quantity" to newBatchQty,
                                 "lastOperationId" to logRef.id,
                                 "dateReceived" to todayStr,
@@ -1724,7 +1743,14 @@ class FirestoreRepository(
                             ),
                         )
                         val idx = liveBatches.indexOfFirst { it.id == matchingBatch.id }
-                        if (idx >= 0) liveBatches[idx] = liveBatches[idx].copy(quantity = newBatchQty)
+                        if (idx >= 0) {
+                            liveBatches[idx] = liveBatches[idx].copy(
+                                quantity = newBatchQty,
+                                mfgDate = updatedMfg,
+                                expiryDate = updatedExp,
+                                bestBeforeDate = updatedBb,
+                            )
+                        }
                     } else {
                         val created = InventoryBatch(
                             id = newBatchDocRef.id,

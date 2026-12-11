@@ -238,6 +238,12 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
 
   // Nurse A is now Admin and can clean up / delete Clinic A, while former Admin A cannot
   await assertFails(dbA.collection("clinics").doc(CLINIC_A).delete());
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).update({
+      deleting: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
 
   const cleanupBatch = dbNurse.batch();
   cleanupBatch.delete(dbNurse.collection("clinic_invites").doc(INVITE_CODE));
@@ -303,36 +309,34 @@ test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outs
   const dbB = testEnv.authenticatedContext(ADMIN_B).firestore();
   const importTime = new Date(Date.now() - 1000);
 
-  // Import new items in chunks. Every item creation is paired with its audit event.
-  for (let start = 0; start < 25; start += 10) {
+  // Import new items (matches app's per-item transaction flow, within Firestore's 20-lookup rule budget).
+  for (let i = 0; i < 25; i++) {
     const batch = dbA.batch();
-    for (let i = start; i < Math.min(start + 10, 25); i++) {
-      const code = `SKU-00${i}`;
-      const opId = `csv-import-${i}`;
-      const qty = i === 0 ? 0 : i * 5;
-      batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc(code), {
-        itemCode: code, name: `Nursing Item ${i}`, category: "Consumables",
-        unitOfMeasure: "Pieces", currentStock: qty, batchRevision: 0,
-        lastStockOperationId: opId, reorderLevel: 10, batchNumber: `B-${i}`,
-        expiryDate: "2028-12-20", clinicId: CLINIC_A, memberUids: [ADMIN_A], lastUpdated: importTime,
-      });
-      batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc(opId), {
-        operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code, "batchIds": [],
-        itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
-        itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
-        actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
-        staffRole: "", reason: "Test CSV import", clinicId: CLINIC_A,
-        memberUids: [ADMIN_A], timestamp: importTime,
-      });
-    }
+    const code = `SKU-00${i}`;
+    const opId = `csv-import-${i}`;
+    const qty = i === 0 ? 0 : i * 5;
+    batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc(code), {
+      itemCode: code, name: `Nursing Item ${i}`, category: "Consumables",
+      unitOfMeasure: "Pieces", currentStock: qty, batchRevision: 0,
+      lastStockOperationId: opId, reorderLevel: 10, batchNumber: `B-${i}`,
+      expiryDate: "2028-12-20", clinicId: CLINIC_A, memberUids: [ADMIN_A], lastUpdated: importTime,
+    });
+    batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc(opId), {
+      operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code, "batchIds": [],
+      itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
+      itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
+      actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
+      staffRole: "", reason: "Test CSV import", clinicId: CLINIC_A,
+      memberUids: [ADMIN_A], timestamp: importTime,
+    });
     await assertSucceeds(batch.commit());
   }
 
-  // Re-importing an existing item without an explicit stock operation is rejected.
+  // Re-importing / changing stock on an existing item without an explicit stock operation is rejected.
   await assertFails(
     dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("SKU-000").update({
       name: "Nursing Item 0 Updated",
-      currentStock: 0,
+      currentStock: 5,
       lastUpdated: new Date(Date.now() - 500),
     })
   );
@@ -373,6 +377,20 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
       joinCode: CODE_A,
       joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
+      name: "Nurse Sara",
+      role: "STAFF",
+      pinHash: PIN_HASH_2,
+      active: true,
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdByUid: ADMIN_A,
+      inviteCode: "",
+      inviteStatus: "PENDING",
+      acceptedByUid: "",
+      createdAt: now,
+      updatedAt: now,
+    });
     await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001").set({
       itemCode: "EXP-001",
       name: "Expired Sterile Gauze",
@@ -391,10 +409,11 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
   });
 
   const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
   const dbOutsider = testEnv.authenticatedContext(ADMIN_B).firestore();
   const txTime = new Date(Date.now() - 1000);
 
-  // Nurse depletes expired stock to 0 and writes a DISPOSED audit transaction
+  // Nurse depletes expired stock to 0 and writes a DISPOSED audit transaction with verified staffUserId
   const disposeBatch = dbNurse.batch();
   disposeBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
     currentStock: 0,
@@ -406,7 +425,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     operationId: "tx_dispose_1", operation: "DISPOSAL", itemId: "EXP-001", "batchIds": [],
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 12, itemStockAfter: 0, quantityChanged: -12, oldValues: {}, newValues: {},
-    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
     staffRole: "STAFF", reason: "Expired stock", clinicId: CLINIC_A,
     memberUids: [ADMIN_A, NURSE_A], timestamp: txTime,
   });
@@ -428,10 +447,10 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
   });
   await assertSucceeds(disposeBatch.commit());
 
-  // Nurse restocks a fresh batch with updated expiryDate
+  // Nurse restocks a fresh batch with updated expiryDate (also valid from shared clinic tablet signed in as ADMIN_A)
   const restockTime = new Date(Date.now() - 500);
-  const restockBatch = dbNurse.batch();
-  restockBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
+  const restockBatch = dbAdmin.batch();
+  restockBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
     currentStock: 30,
     batchRevision: 2,
     lastStockOperationId: "tx_restock_1",
@@ -439,15 +458,15 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     expiryDate: "2029-06-30",
     lastUpdated: restockTime,
   });
-  restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_restock_1"), {
+  restockBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_restock_1"), {
     operationId: "tx_restock_1", operation: "STOCK_IN", itemId: "EXP-001", "batchIds": [],
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 0, itemStockAfter: 30, quantityChanged: 30, oldValues: {}, newValues: {},
-    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
+    actorFirebaseUid: ADMIN_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
     staffRole: "STAFF", reason: "Restock", clinicId: CLINIC_A,
     memberUids: [ADMIN_A, NURSE_A], timestamp: restockTime,
   });
-  restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_restock_1"), {
+  restockBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_restock_1"), {
     auditOperationId: "tx_restock_1",
     itemId: "EXP-001",
     itemCode: "EXP-001",
@@ -464,6 +483,24 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     notes: "",
   });
   await assertSucceeds(restockBatch.commit());
+
+  // Spoofing staffRole against store_users record must fail
+  const spoofBatch = dbNurse.batch();
+  spoofBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
+    currentStock: 29,
+    batchRevision: 3,
+    lastStockOperationId: "tx_spoof_1",
+    lastUpdated: restockTime,
+  });
+  spoofBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_spoof_1"), {
+    operationId: "tx_spoof_1", operation: "STOCK_OUT", itemId: "EXP-001", "batchIds": [],
+    itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
+    itemStockBefore: 30, itemStockAfter: 29, quantityChanged: -1, oldValues: {}, newValues: {},
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
+    staffRole: "ADMIN", reason: "Spoofed role", clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A], timestamp: restockTime,
+  });
+  await assertFails(spoofBatch.commit());
 
   // Invalid transaction type must fail
   await assertFails(
@@ -699,8 +736,11 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
   await assertFails(batchRef.delete());
   await assertFails(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete());
 
-  // The explicit clinic teardown state permits the cleanup path to remove old records.
-  await assertSucceeds(clinic.update({ deleting: true, updatedAt: new Date(Date.now() - 500) }));
+  // Only a clinic admin can enter the clinic teardown state to remove old records.
+  await assertFails(clinic.update({ deleting: true, updatedAt: new Date(Date.now() - 500) }));
+  await assertSucceeds(
+    dbAdmin.collection("clinics").doc(CLINIC_A).update({ deleting: true, updatedAt: new Date(Date.now() - 500) })
+  );
   await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete());
   await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("out_op_1").delete());
 

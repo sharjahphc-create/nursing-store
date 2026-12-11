@@ -92,23 +92,26 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 
 ## 7. Current project
 
-- **App name:** (fill in)
-- **What it does:** (one or two sentences)
-- **Package name:** (example: `com.yourname.appname`)
-- **GitHub repo:** (link)
-- **Status:** (idea / in progress / testing / released)
+- **App name:** Nursing Store
+- **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, and immutable audit logs synced via Cloud Firestore.
+- **Package name:** `com.nursestore.inventory`
+- **GitHub repo:** `https://github.com/sharjahphc-create/nursing-store`
+- **Status:** In progress (build fixed, unit + rules tests passing, rules deployed)
 
 ### Screens
-- (list the screens and what each does)
+- Auth, Clinic Selector, PIN Lock, Home, History, Data, Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
 
 ### Decisions already made
-- (example: "Using Room for local storage")
+- Cloud Firestore named database + Google Sign-In (Credential Manager) + clinic PIN lock.
+- Offline Smart Product Scanner (CameraX + ML Kit) and zero-permission Android Photo Picker.
+- Atomic `inventory_audit_logs` required by Firestore rules for all stock, batch, and item changes.
 
 ### Known issues / to do
-- [ ] (item)
+- [ ] Update all clinic devices to this new APK (deployed rules reject older app versions without audit IDs).
+- [ ] Physical-device test Smart Scan OCR, CSV import, and audit CSV export.
+- [ ] Minor warning: `Modifier.menuAnchor()` deprecation in `AddEditItemScreen.kt`.
 
 ## 8. Session log
 
-Add a short line after each work session.
+- 2026-12-10: Fixed compile error in `FirestoreRepository.kt`, aligned `firestore.rules`/`firestore.test.js`/`firebase-blueprint.json`, verified unit tests + 6/6 rules tests + build, deployed rules. Next: test updated APK on clinic devices.
 
-- YYYY-MM-DD: what was done, what is next.

@@ -91,6 +91,8 @@
         "category": { "type": "string" },
         "unitOfMeasure": { "type": "string" },
         "currentStock": { "type": "integer" },
+        "batchRevision": { "type": "integer" },
+        "lastStockOperationId": { "type": "string" },
         "reorderLevel": { "type": "integer" },
         "batchNumber": { "type": "string" },
         "mfgDate": { "type": "string" },
@@ -115,6 +117,7 @@
         "bestBeforeDate": { "type": "string" },
         "quantity": { "type": "integer" },
         "dateReceived": { "type": "string" },
+        "lastOperationId": { "type": "string" },
         "clinicId": { "type": "string" },
         "memberUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -131,6 +134,7 @@
         "itemCode": { "type": "string" },
         "itemName": { "type": "string" },
         "type": { "type": "string", "enum": ["IN", "OUT", "DISPOSED"] },
+        "auditOperationId": { "type": "string" },
         "quantity": { "type": "integer" },
         "staffName": { "type": "string" },
         "staffUserId": { "type": "string" },
@@ -142,6 +146,34 @@
         "notes": { "type": "string" }
       },
       "required": ["itemId", "itemCode", "itemName", "type", "quantity", "staffName", "staffUserId", "staffRole", "wardOrSupplier", "clinicId", "memberUids", "timestamp", "notes"]
+    },
+    "InventoryAuditLog": {
+      "title": "InventoryAuditLog",
+      "description": "Immutable append-only audit log capturing item edits, opening balances, batch movements, and stock transitions.",
+      "type": "object",
+      "properties": {
+        "operationId": { "type": "string" },
+        "operation": { "type": "string", "enum": ["ITEM_CREATED", "OPENING_BALANCE", "CSV_IMPORT", "STOCK_IN", "STOCK_OUT", "DISPOSAL", "ITEM_UPDATED"] },
+        "itemId": { "type": "string" },
+        "itemCode": { "type": "string" },
+        "itemName": { "type": "string" },
+        "batchIds": { "type": "array" },
+        "batchMovements": { "type": "array" },
+        "itemStockBefore": { "type": "integer" },
+        "itemStockAfter": { "type": "integer" },
+        "quantityChanged": { "type": "integer" },
+        "oldValues": { "type": "object" },
+        "newValues": { "type": "object" },
+        "actorFirebaseUid": { "type": "string" },
+        "staffName": { "type": "string" },
+        "staffUserId": { "type": "string" },
+        "staffRole": { "type": "string" },
+        "reason": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["operationId", "operation", "itemId", "itemCode", "itemName", "batchIds", "batchMovements", "itemStockBefore", "itemStockAfter", "quantityChanged", "oldValues", "newValues", "actorFirebaseUid", "staffName", "staffUserId", "staffRole", "reason", "clinicId", "memberUids", "timestamp"]
     },
     "ClinicAlert": {
       "title": "ClinicAlert",
@@ -198,6 +230,10 @@
     "/clinics/{clinicId}/stock_transactions/{txId}": {
       "schema": { "$ref": "#/entities/StockTransaction" },
       "description": "Clinic-scoped append-only stock audit log."
+    },
+    "/clinics/{clinicId}/inventory_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/InventoryAuditLog" },
+      "description": "Clinic-scoped immutable inventory and batch audit events."
     }
   }
 }

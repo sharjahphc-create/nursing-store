@@ -207,7 +207,11 @@ service cloud.firestore {
           data.staffUserId == '' ||
           (
             exists(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)) &&
-            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid &&
+            (
+              get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid ||
+              get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == '' ||
+              data.actorFirebaseUid in get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.memberUids
+            ) &&
             get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.active == true &&
             get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.name == data.staffName &&
             get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.role == data.staffRole
@@ -395,7 +399,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
           )
         );
-      allow delete: if isSignedIn() && isValidId(clinicId) && isClinicAdmin(clinicId) && existing().deleting == true;
+      allow delete: if isSignedIn() && isValidId(clinicId) && isClinicAdmin(clinicId) && existing().get('deleting', false) == true;
 
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isClinicAdmin(clinicId));
@@ -541,7 +545,7 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
+        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('deleting', false) == true;
       }
 
       match /inventory_batches/{batchId} {
@@ -582,7 +586,7 @@ service cloud.firestore {
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid)
           );
         // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
-        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
+        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('deleting', false) == true;
       }
 
       match /inventory_audit_logs/{auditId} {
@@ -596,7 +600,7 @@ service cloud.firestore {
           && request.auth.uid in incoming().memberUids;
         // Audit history is append-only. Corrections must be new events.
         allow update: if false;
-        allow delete: if isSignedIn() && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
+        allow delete: if isSignedIn() && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('deleting', false) == true;
       }
 
       match /stock_transactions/{txId} {
@@ -631,7 +635,7 @@ service cloud.firestore {
           && isValidStockTransaction(incoming(), clinicId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
         // Stock movement deletion is allowed only while the clinic is explicitly being destroyed.
-        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
+        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('deleting', false) == true;
       }
     }
   }
