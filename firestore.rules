@@ -602,7 +602,18 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId))
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operationId == incoming().auditOperationId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.itemId == incoming().itemId
-          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.actorFirebaseUid == request.auth.uid;
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.actorFirebaseUid == request.auth.uid
+          && (
+            (incoming().type == 'IN' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation in ['STOCK_IN', 'OPENING_BALANCE', 'CSV_IMPORT'] &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == incoming().quantity) ||
+            (incoming().type == 'OUT' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation == 'STOCK_OUT' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == -incoming().quantity) ||
+            (incoming().type == 'DISPOSED' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation == 'DISPOSAL' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == -incoming().quantity)
+          );
         allow update: if isSignedIn()
           && isClinicAdmin(clinicId)
           && isValidId(txId)
