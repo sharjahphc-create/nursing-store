@@ -161,21 +161,67 @@ exports.verifyStaffPin = onCall({ maxInstances: 20 }, async (request) => {
   if (matches.length === 0) {
     throw new HttpsError("permission-denied", "PIN not recognized.");
   }
-  const user = matches[0].data();
-  await staffSessionRef(uid, clinicId).set({
-    uid,
-    clinicId,
-    staffUserId: matches[0].id,
-    staffRole: user.role,
-    verifiedAt: FieldValue.serverTimestamp(),
-    expiresAt: Timestamp.fromMillis(Date.now() + STAFF_SESSION_TTL_MS),
+
+  const matchedDoc = matches[0];
+  const userRef = matchedDoc.ref;
+  const credentialRef = db.doc(`clinics/${clinicId}/store_user_credentials/${matchedDoc.id}`);
+  const sessionRef = staffSessionRef(uid, clinicId);
+  const usersRef = db.collection(`clinics/${clinicId}/store_users`);
+  let verifiedUser;
+
+  await db.runTransaction(async (tx) => {
+    const [freshMembership, freshUser, freshCredential] = await Promise.all([
+      tx.get(membership.ref), tx.get(userRef), tx.get(credentialRef),
+    ]);
+    if (!freshMembership.exists || freshMembership.get("uid") !== uid ||
+        freshMembership.get("role") !== membership.role) {
+      throw new HttpsError("permission-denied", "Clinic access changed. Sign in again.");
+    }
+    if (!freshUser.exists || freshUser.get("active") !== true) {
+      throw new HttpsError("permission-denied", "This staff profile is no longer active.");
+    }
+
+    const freshUserData = freshUser.data();
+    if (membership.role === "STAFF") {
+      const personalProfiles = await tx.get(usersRef.where("acceptedByUid", "==", uid));
+      if (personalProfiles.docs.length > 0) {
+        if (!personalProfiles.docs.some((doc) => doc.id === matchedDoc.id && doc.get("active") === true)) {
+          throw new HttpsError("permission-denied", "This staff profile is not assigned to your account.");
+        }
+      } else if (
+        freshUserData.acceptedByUid !== "" ||
+        freshUserData.role !== "STAFF" ||
+        !Array.isArray(freshUserData.memberUids) ||
+        !freshUserData.memberUids.includes(uid)
+      ) {
+        throw new HttpsError("permission-denied", "This shared staff profile is no longer available.");
+      }
+    }
+
+    const credentialValid = freshCredential.exists
+      ? await verifyCredential(pin, freshCredential.data())
+      : safeEqualHex(legacySha256(pin), String(freshUserData.pinHash || "").toLowerCase());
+    if (!credentialValid) {
+      throw new HttpsError("permission-denied", "PIN not recognized.");
+    }
+
+    tx.set(sessionRef, {
+      uid,
+      clinicId,
+      staffUserId: matchedDoc.id,
+      staffRole: freshUserData.role,
+      verifiedAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(Date.now() + STAFF_SESSION_TTL_MS),
+    });
+    verifiedUser = freshUserData;
   });
+
   await resetAttempts(attemptRef);
   return {
-    storeUserId: matches[0].id,
-    name: user.name,
-    role: user.role,
-    active: user.active === true,
+    storeUserId: matchedDoc.id,
+    name: verifiedUser.name,
+    role: verifiedUser.role,
+    active: verifiedUser.active === true,
   };
 });
 
