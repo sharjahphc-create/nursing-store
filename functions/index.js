@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
-const { isValidPin, legacySha256, hashPin, verifyCredential } = require("./pinSecurity");
+const { isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential } = require("./pinSecurity");
 
 initializeApp();
 const db = getFirestore();
@@ -108,7 +108,7 @@ async function verifyOne(clinicId, userDoc, pin) {
   // and immediately upgrade it to scrypt after a successful PIN verification.
   const oldHash = userDoc.get("pinHash");
   if (typeof oldHash !== "string" || oldHash.length !== 64 ||
-      legacySha256(pin) !== oldHash.toLowerCase()) return false;
+      !safeEqualHex(legacySha256(pin), oldHash.toLowerCase())) return false;
   const upgraded = await hashPin(pin);
   await db.runTransaction(async (tx) => {
     const [freshUser, freshCredential] = await Promise.all([
