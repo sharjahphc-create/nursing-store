@@ -212,6 +212,16 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["type", "clinicId", "clinicName", "actorUid", "actorName", "actorEmail", "itemCount", "recipientUids", "dismissedByUids", "createdAt"]
+    },
+    "UserClinic": {
+      "title": "UserClinic",
+      "description": "Per-user clinic membership pointer used to discover joined clinics without trusting stale clinic memberUids lists.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "joinedAt"]
     }
   },
   "firestore": {
@@ -258,6 +268,10 @@
     "/clinics/{clinicId}/inventory_audit_logs/{auditId}": {
       "schema": { "$ref": "#/entities/InventoryAuditLog" },
       "description": "Clinic-scoped immutable inventory and batch audit events."
+    },
+    "/user_clinics/{uid}/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/UserClinic" },
+      "description": "Per-user clinic index verified against clinics/{clinicId}/members/{uid}."
     }
   }
 }

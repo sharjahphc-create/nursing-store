@@ -11,6 +11,7 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project"; // Firestore ru
 const ADMIN_A = "admin_a_uid";
 const ADMIN_B = "admin_b_uid";
 const NURSE_A = "nurse_a_uid";
+const NURSE_B = "nurse_b_uid";
 const CLINIC_A = "clinic_a";
 const CLINIC_B = "clinic_b";
 const CODE_A = "CLINICA1";
@@ -70,9 +71,17 @@ test("Revoked clinic members cannot read records through stale memberUids arrays
     await clinic.collection("stock_transactions").doc("tx_old").set({
       memberUids: [ADMIN_A, NURSE_A], clinicId: CLINIC_A,
     });
+    // Even if a stale user_clinics discovery pointer remains, membership doc is authoritative.
+    await db.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A).set({
+      clinicId: CLINIC_A, joinedAt: now,
+    });
   });
 
   const revokedDb = testEnv.authenticatedContext(NURSE_A).firestore();
+  // User can read their own user_clinics pointer list, but cannot list /clinics directly
+  // and cannot read the clinic document or any subcollections once members/{uid} is deleted.
+  await assertSucceeds(revokedDb.collection("user_clinics").doc(NURSE_A).collection("clinics").get());
+  await assertFails(revokedDb.collection("clinics").where("memberUids", "array-contains", NURSE_A).get());
   await assertFails(revokedDb.collection("clinics").doc(CLINIC_A).get());
   await assertFails(
     revokedDb.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("item_1").get()
@@ -85,9 +94,16 @@ test("Revoked clinic members cannot read records through stale memberUids arrays
     revokedDb.collection("clinics").doc(CLINIC_A).collection("stock_transactions")
       .where("memberUids", "array-contains", NURSE_A).get()
   );
+  // Creating a forged user_clinics pointer without a clinics/{id}/members/{uid} doc fails.
+  await assertFails(
+    revokedDb.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A).set({
+      clinicId: CLINIC_A, joinedAt: now,
+    })
+  );
 
   const adminDb = testEnv.authenticatedContext(ADMIN_A).firestore();
   await assertSucceeds(adminDb.collection("clinics").doc(CLINIC_A).get());
+  await assertFails(adminDb.collection("user_clinics").doc(NURSE_A).collection("clinics").get());
   await assertSucceeds(
     adminDb.collection("clinics").doc(CLINIC_A).collection("store_users")
       .where("memberUids", "array-contains", ADMIN_A).get()
@@ -134,7 +150,12 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     createdAt: now,
     updatedAt: now,
   });
+  batchA.set(dbA.collection("user_clinics").doc(ADMIN_A).collection("clinics").doc(CLINIC_A), {
+    clinicId: CLINIC_A,
+    joinedAt: now,
+  });
   await assertSucceeds(batchA.commit());
+  await assertSucceeds(dbA.collection("user_clinics").doc(ADMIN_A).collection("clinics").get());
 
   const openingSeed = dbA.batch();
   openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("8901234500012"), {
@@ -246,6 +267,10 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
     joinCode: INVITE_CODE,
     joinedAt: acceptTime,
   });
+  acceptBatch.set(dbNurse.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A), {
+    clinicId: CLINIC_A,
+    joinedAt: acceptTime,
+  });
   acceptBatch.update(dbNurse.collection("clinic_invites").doc(INVITE_CODE), {
     status: "ACCEPTED",
     acceptedByUid: NURSE_A,
@@ -263,7 +288,11 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
   });
   await assertSucceeds(acceptBatch.commit());
 
-  // Nurse A now has access to Clinic A store_users, but NOT Clinic B
+  // Nurse A can discover Clinic A via user_clinics and read own store_users doc, but NOT Clinic B
+  await assertSucceeds(dbNurse.collection("user_clinics").doc(NURSE_A).collection("clinics").get());
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("store_users").where("acceptedByUid", "==", NURSE_A).get()
+  );
   await assertSucceeds(
     dbNurse.collection("clinics").doc(CLINIC_A).collection("store_users").where("memberUids", "array-contains", NURSE_A).get()
   );
@@ -320,6 +349,7 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
     dismissedByUids: [],
     createdAt: new Date(Date.now() - 200),
   });
+  finalBatch.delete(dbNurse.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A));
   finalBatch.delete(dbNurse.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A));
   finalBatch.delete(dbNurse.collection("clinics").doc(CLINIC_A));
   await assertSucceeds(finalBatch.commit());
@@ -426,6 +456,12 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
       memberUids: [ADMIN_A, NURSE_A],
       createdAt: now,
       updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A,
+      role: "ADMIN",
+      joinCode: CODE_A,
+      joinedAt: now,
     });
     await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
       uid: NURSE_A,
@@ -608,6 +644,12 @@ test("Items support separate itemCode and editable product barcode while remaini
       memberUids: [ADMIN_A, NURSE_A],
       createdAt: now,
       updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A,
+      role: "ADMIN",
+      joinCode: CODE_A,
+      joinedAt: now,
     });
     await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
       uid: NURSE_A,
@@ -892,4 +934,324 @@ test("Supply departments support blank phone/email, normalized IDs, safe store l
   await assertFails(storeRef.delete());
   await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2").delete());
 });
+
+test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersonation & Admin-only mutations", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const clinic = db.collection("clinics").doc(CLINIC_A);
+    await clinic.set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A, NURSE_B],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await clinic.collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
+    });
+    await clinic.collection("members").doc(NURSE_A).set({
+      uid: NURSE_A, role: "STAFF", joinCode: CODE_A, joinedAt: now,
+    });
+    await clinic.collection("members").doc(NURSE_B).set({
+      uid: NURSE_B, role: "STAFF", joinCode: CODE_A, joinedAt: now,
+    });
+    await clinic.collection("store_users").doc("admin_doc").set({
+      name: "Head Nurse", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
+      inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("store_users").doc("nurse_a_doc").set({
+      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
+      inviteCode: "NRSA12", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("store_users").doc("nurse_b_doc").set({
+      name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_B], createdByUid: ADMIN_A,
+      inviteCode: "NRSB34", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_B,
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("store_users").doc("shared_staff_doc").set({
+      name: "Floor Nurse", role: "STAFF", pinHash: "d".repeat(64), active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], createdByUid: ADMIN_A,
+      inviteCode: "FLR567", inviteStatus: "PENDING", acceptedByUid: "",
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("inventory_items").doc("ITEM-1").set({
+      itemCode: "ITEM-1", name: "Gloves M", category: "PPE",
+      unitOfMeasure: "Boxes", currentStock: 50, batchRevision: 0,
+      lastStockOperationId: "seed-op", reorderLevel: 10, batchNumber: "B1",
+      expiryDate: "2028-10-01", clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B],
+      lastUpdated: now,
+    });
+  });
+
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
+  const dbNurseA = testEnv.authenticatedContext(NURSE_A).firestore();
+  const clinicRefA = dbNurseA.collection("clinics").doc(CLINIC_A);
+  const adminClinicRef = dbAdmin.collection("clinics").doc(CLINIC_A);
+
+  // 1. Credential isolation on store_users:
+  // Staff cannot read Admin doc or another Nurse's accepted doc, nor run unfiltered store_users queries.
+  await assertFails(clinicRefA.collection("store_users").doc("admin_doc").get());
+  await assertFails(clinicRefA.collection("store_users").doc("nurse_b_doc").get());
+  await assertFails(clinicRefA.collection("store_users").get());
+  await assertFails(clinicRefA.collection("store_users").where("acceptedByUid", "==", ADMIN_A).get());
+
+  // Staff CAN read their own personal doc and shared unclaimed STAFF doc; Admin can read all.
+  await assertSucceeds(clinicRefA.collection("store_users").doc("nurse_a_doc").get());
+  await assertSucceeds(clinicRefA.collection("store_users").doc("shared_staff_doc").get());
+  await assertSucceeds(
+    clinicRefA.collection("store_users").where("acceptedByUid", "==", NURSE_A).get()
+  );
+  const nurseFallbackList = await assertSucceeds(
+    clinicRefA.collection("store_users").where("memberUids", "array-contains", NURSE_A).get()
+  );
+  const visibleIds = nurseFallbackList.docs.map((d) => d.id);
+  if (visibleIds.includes("admin_doc") || visibleIds.includes("nurse_b_doc")) {
+    throw new Error(`Staff leaked protected store_users docs: ${visibleIds.join(",")}`);
+  }
+  await assertSucceeds(adminClinicRef.collection("store_users").get());
+
+  // 2. Role & staffUserId integrity on stock_transactions / inventory_audit_logs:
+  const t1 = new Date(Date.now() - 1000);
+  // Staff cannot claim staffRole: "ADMIN" with blank staffUserId
+  const spoofBlankAdmin = dbNurseA.batch();
+  spoofBlankAdmin.update(clinicRefA.collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 49, batchRevision: 1, lastStockOperationId: "spoof_1", lastUpdated: t1,
+  });
+  spoofBlankAdmin.set(clinicRefA.collection("inventory_audit_logs").doc("spoof_1"), {
+    operationId: "spoof_1", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 49,
+    quantityChanged: -1, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A,
+    staffName: "Nurse A", staffUserId: "", staffRole: "ADMIN", reason: "Spoof blank admin",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  await assertFails(spoofBlankAdmin.commit());
+
+  // Staff cannot impersonate Head Nurse (admin_doc) or Nurse B
+  const spoofOtherStaff = dbNurseA.batch();
+  spoofOtherStaff.update(clinicRefA.collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 49, batchRevision: 1, lastStockOperationId: "spoof_2", lastUpdated: t1,
+  });
+  spoofOtherStaff.set(clinicRefA.collection("inventory_audit_logs").doc("spoof_2"), {
+    operationId: "spoof_2", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 49,
+    quantityChanged: -1, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A,
+    staffName: "Head Nurse", staffUserId: "admin_doc", staffRole: "ADMIN", reason: "Impersonate admin",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  await assertFails(spoofOtherStaff.commit());
+
+  // Staff cannot mismatch stock_transactions.staffRole vs inventory_audit_logs.staffRole
+  const mismatchTxBatch = dbNurseA.batch();
+  mismatchTxBatch.update(clinicRefA.collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 49, batchRevision: 1, lastStockOperationId: "spoof_3", lastUpdated: t1,
+  });
+  mismatchTxBatch.set(clinicRefA.collection("inventory_audit_logs").doc("spoof_3"), {
+    operationId: "spoof_3", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 49,
+    quantityChanged: -1, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A,
+    staffName: "Nurse A", staffUserId: "nurse_a_doc", staffRole: "STAFF", reason: "Valid audit",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  mismatchTxBatch.set(clinicRefA.collection("stock_transactions").doc("spoof_3"), {
+    auditOperationId: "spoof_3", itemId: "ITEM-1", itemCode: "ITEM-1", itemName: "Gloves M",
+    type: "OUT", quantity: 1, staffName: "Nurse A", staffUserId: "nurse_a_doc", staffRole: "ADMIN",
+    wardOrSupplier: "Ward 1", clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B],
+    timestamp: t1, notes: "",
+  });
+  await assertFails(mismatchTxBatch.commit());
+
+  // Valid Staff transaction under own profile succeeds
+  const validStaffBatch = dbNurseA.batch();
+  validStaffBatch.update(clinicRefA.collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 48, batchRevision: 1, lastStockOperationId: "staff_op_1", lastUpdated: t1,
+  });
+  validStaffBatch.set(clinicRefA.collection("inventory_audit_logs").doc("staff_op_1"), {
+    operationId: "staff_op_1", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 48,
+    quantityChanged: -2, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A,
+    staffName: "Nurse A", staffUserId: "nurse_a_doc", staffRole: "STAFF", reason: "Ward issue",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  validStaffBatch.set(clinicRefA.collection("stock_transactions").doc("staff_op_1"), {
+    auditOperationId: "staff_op_1", itemId: "ITEM-1", itemCode: "ITEM-1", itemName: "Gloves M",
+    type: "OUT", quantity: 2, staffName: "Nurse A", staffUserId: "nurse_a_doc", staffRole: "STAFF",
+    wardOrSupplier: "Ward 1", clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B],
+    timestamp: t1, notes: "",
+  });
+  await assertSucceeds(validStaffBatch.commit());
+
+  // 3. Admin-only mutations blocked for Staff:
+  await assertFails(clinicRefA.collection("store_users").doc("new_user").set({
+    name: "Rogue Staff", role: "ADMIN", pinHash: PIN_HASH_2, active: true,
+    clinicId: CLINIC_A, memberUids: [NURSE_A], createdByUid: NURSE_A,
+    inviteCode: "", inviteStatus: "PENDING", acceptedByUid: "",
+    createdAt: t1, updatedAt: t1,
+  }));
+  await assertFails(clinicRefA.collection("store_users").doc("shared_staff_doc").update({
+    role: "ADMIN", updatedAt: t1,
+  }));
+  await assertFails(clinicRefA.collection("store_users").doc("shared_staff_doc").delete());
+  await assertFails(clinicRefA.collection("inventory_items").doc("ITEM-1").update({
+    itemCode: "CHANGED-CODE", lastUpdated: t1,
+  }));
+});
+
+test("Invite replay prevention, member revocation, and admin transfer with leave work securely", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const clinic = db.collection("clinics").doc(CLINIC_A);
+    await clinic.set({
+      name: "Clinic A", joinCode: CODE_A, ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A], createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
+    });
+    await clinic.collection("members").doc(NURSE_A).set({
+      uid: NURSE_A, role: "STAFF", joinCode: CODE_A, joinedAt: now,
+    });
+    await db.collection("user_clinics").doc(ADMIN_A).collection("clinics").doc(CLINIC_A).set({
+      clinicId: CLINIC_A, joinedAt: now,
+    });
+    await db.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A).set({
+      clinicId: CLINIC_A, joinedAt: now,
+    });
+    await clinic.collection("store_users").doc("admin_doc").set({
+      name: "Admin A", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
+      inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("store_users").doc("nurse_a_doc").set({
+      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
+      inviteCode: INVITE_CODE, inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+    await db.collection("clinic_invites").doc(INVITE_CODE).set({
+      inviteCode: INVITE_CODE, clinicId: CLINIC_A, clinicName: "Clinic A",
+      storeUserId: "nurse_a_doc", staffName: "Nurse A", role: "STAFF",
+      ownerUid: ADMIN_A, status: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+  });
+
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
+  const dbNurseA = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbNurseB = testEnv.authenticatedContext(NURSE_B).firestore();
+  const t1 = new Date(Date.now() - 1000);
+
+  // Another user (NURSE_B) cannot replay an ACCEPTED invite code
+  const replayInviteBatch = dbNurseB.batch();
+  replayInviteBatch.set(dbNurseB.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_B), {
+    uid: NURSE_B, role: "STAFF", joinCode: INVITE_CODE, joinedAt: t1,
+  });
+  replayInviteBatch.update(dbNurseB.collection("clinic_invites").doc(INVITE_CODE), {
+    status: "ACCEPTED", acceptedByUid: NURSE_B, updatedAt: t1,
+  });
+  await assertFails(replayInviteBatch.commit());
+
+  // Non-admin STAFF cannot create invites or delete clinic_invites
+  await assertFails(
+    dbNurseA.collection("clinic_invites").doc("FAKE9999").set({
+      inviteCode: "FAKE9999", clinicId: CLINIC_A, clinicName: "Clinic A",
+      storeUserId: "nurse_a_doc", staffName: "Rogue", role: "ADMIN",
+      ownerUid: NURSE_A, status: "PENDING", acceptedByUid: "",
+      createdAt: t1, updatedAt: t1,
+    })
+  );
+  await assertFails(dbNurseA.collection("clinic_invites").doc(INVITE_CODE).delete());
+
+  // Staff cannot revoke Admin or delete another member's membership
+  await assertFails(dbNurseA.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).delete());
+
+  // Admin revokes Nurse A (deactivates store_user + removes member + user_clinics + clinic.memberUids)
+  const revokeBatch = dbAdmin.batch();
+  revokeBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_a_doc"), {
+    active: false, updatedAt: t1,
+  });
+  revokeBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A), {
+    memberUids: [ADMIN_A], updatedAt: t1,
+  });
+  revokeBatch.delete(dbAdmin.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A));
+  revokeBatch.delete(dbAdmin.collection("user_clinics").doc(NURSE_A).collection("clinics").doc(CLINIC_A));
+  await assertSucceeds(revokeBatch.commit());
+
+  // Revoked Nurse A immediately loses all clinic visibility & access
+  const nurseAClinics = await assertSucceeds(dbNurseA.collection("user_clinics").doc(NURSE_A).collection("clinics").get());
+  if (nurseAClinics.size !== 0) throw new Error("Revoked user still has user_clinics pointer");
+  await assertFails(dbNurseA.collection("clinics").doc(CLINIC_A).get());
+
+  // Re-invite NURSE_B properly, then transfer Admin role to NURSE_B and leave clinic
+  const codeB = "NRSB7788";
+  const inviteBBatch = dbAdmin.batch();
+  inviteBBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
+    name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+    clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
+    inviteCode: codeB, inviteStatus: "PENDING", acceptedByUid: "",
+    createdAt: t1, updatedAt: t1,
+  });
+  inviteBBatch.set(dbAdmin.collection("clinic_invites").doc(codeB), {
+    inviteCode: codeB, clinicId: CLINIC_A, clinicName: "Clinic A",
+    storeUserId: "nurse_b_doc", staffName: "Nurse B", role: "STAFF",
+    ownerUid: ADMIN_A, status: "PENDING", acceptedByUid: "",
+    createdAt: t1, updatedAt: t1,
+  });
+  await assertSucceeds(inviteBBatch.commit());
+
+  const t2 = new Date(Date.now() - 500);
+  const acceptBBatch = dbNurseB.batch();
+  acceptBBatch.set(dbNurseB.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_B), {
+    uid: NURSE_B, role: "STAFF", joinCode: codeB, joinedAt: t2,
+  });
+  acceptBBatch.set(dbNurseB.collection("user_clinics").doc(NURSE_B).collection("clinics").doc(CLINIC_A), {
+    clinicId: CLINIC_A, joinedAt: t2,
+  });
+  acceptBBatch.update(dbNurseB.collection("clinic_invites").doc(codeB), {
+    status: "ACCEPTED", acceptedByUid: NURSE_B, updatedAt: t2,
+  });
+  acceptBBatch.update(dbNurseB.collection("clinics").doc(CLINIC_A), {
+    memberUids: [ADMIN_A, NURSE_B], updatedAt: t2,
+  });
+  acceptBBatch.update(dbNurseB.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
+    memberUids: [ADMIN_A, NURSE_B], inviteStatus: "ACCEPTED", acceptedByUid: NURSE_B, updatedAt: t2,
+  });
+  await assertSucceeds(acceptBBatch.commit());
+
+  // Admin A transfers Admin + ownership to Nurse B and leaves clinic (leaveClinicAfterTransfer = true)
+  const t3 = new Date(Date.now() - 200);
+  const transferLeaveBatch = dbAdmin.batch();
+  transferLeaveBatch.update(dbAdmin.collection("clinic_invites").doc(codeB), {
+    role: "ADMIN", updatedAt: t3,
+  });
+  transferLeaveBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_B), {
+    role: "ADMIN",
+  });
+  transferLeaveBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
+    role: "ADMIN", memberUids: [NURSE_B], updatedAt: t3,
+  });
+  transferLeaveBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A), {
+    ownerUid: NURSE_B, memberUids: [NURSE_B], updatedAt: t3,
+  });
+  transferLeaveBatch.delete(dbAdmin.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A));
+  transferLeaveBatch.delete(dbAdmin.collection("user_clinics").doc(ADMIN_A).collection("clinics").doc(CLINIC_A));
+  transferLeaveBatch.update(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_doc"), {
+    role: "STAFF", active: false, memberUids: [NURSE_B], updatedAt: t3,
+  });
+  await assertSucceeds(transferLeaveBatch.commit());
+
+  // Outgoing admin immediately loses clinic access; Nurse B has full Admin access.
+  await assertFails(dbAdmin.collection("clinics").doc(CLINIC_A).get());
+  await assertSucceeds(dbNurseB.collection("clinics").doc(CLINIC_A).get());
+  await assertSucceeds(dbNurseB.collection("clinics").doc(CLINIC_A).collection("store_users").get());
+});
+
 

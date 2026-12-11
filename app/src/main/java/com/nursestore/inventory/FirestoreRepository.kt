@@ -11,12 +11,16 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.time.LocalDate
@@ -62,6 +66,7 @@ class FirestoreRepository(
     private fun usersRef(clinicId: String) = clinicDoc(clinicId).collection("store_users")
     private fun membersRef(clinicId: String) = clinicDoc(clinicId).collection("members")
     private fun deptsRef(clinicId: String) = clinicDoc(clinicId).collection("supply_departments")
+    private fun userClinicsRef(uid: String) = db.collection("user_clinics").document(uid).collection("clinics")
 
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw InventoryException("Please sign in with Google to continue.")
@@ -75,25 +80,89 @@ class FirestoreRepository(
         return (listOf(uid) + members).distinct().take(50)
     }
 
+    private suspend fun clinicAdminUids(clinicId: String, candidateUids: List<String>): List<String> {
+        val uid = requireUserId()
+        val admins = mutableListOf(uid)
+        candidateUids.distinct().forEach { mUid ->
+            if (mUid.isNotBlank() && mUid != uid) {
+                val role = runCatching { membersRef(clinicId).document(mUid).get().await().getString("role") }.getOrNull()
+                if (role == UserRole.ADMIN) admins += mUid
+            }
+        }
+        return admins.distinct().take(50)
+    }
+
     // ---- Clinic Discovery & Lifecycle ----------------------------------------
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeMyClinics(): Flow<List<Clinic>> {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) return flow { emit(emptyList()) }
-        return clinicsRef.whereArrayContains("memberUids", uid)
+        return userClinicsRef(uid)
             .snapshots()
-            .map { snap ->
-                snap.toObjects(Clinic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedBy { it.name.lowercase() }
+            .flatMapLatest { dirSnap ->
+                val clinicIds = dirSnap.documents
+                    .mapNotNull { doc ->
+                        (doc.getString("clinicId")?.takeIf { it.isNotBlank() } ?: doc.id).takeIf { it.isNotBlank() }
+                    }
+                    .distinct()
+                if (clinicIds.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    val clinicFlows = clinicIds.map { cid ->
+                        clinicDoc(cid)
+                            .snapshots()
+                            .map { snap ->
+                                if (snap.exists()) {
+                                    snap.toObject(Clinic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                } else null
+                            }
+                            .catch { err ->
+                                val fs = unwrapFirestoreError(err)
+                                if (fs == null && err is CancellationException) throw err
+                                if (fs?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                                    fs?.code == FirebaseFirestoreException.Code.NOT_FOUND
+                                ) {
+                                    emit(null)
+                                } else {
+                                    if (auth.currentUser != null) {
+                                        handleFirestoreError(fs ?: err, OperationType.GET, "clinics/$cid")
+                                    }
+                                    throw (fs ?: err)
+                                }
+                            }
+                    }
+                    combine(clinicFlows) { arr ->
+                        arr.filterNotNull().sortedBy { it.name.lowercase() }
+                    }
+                }
             }
             .catch { error ->
                 val fs = unwrapFirestoreError(error)
                 if (fs == null && error is CancellationException) throw error
                 if (auth.currentUser != null) {
-                    handleFirestoreError(fs ?: error, OperationType.LIST, "clinics")
+                    handleFirestoreError(fs ?: error, OperationType.LIST, "user_clinics/$uid/clinics")
                 }
                 throw (fs ?: error)
             }
+    }
+
+    suspend fun ensureUserClinicPointer(clinicId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (uid.isBlank() || clinicId.isBlank()) return
+        runCatching {
+            val dirRef = userClinicsRef(uid).document(clinicId)
+            if (dirRef.get().await().exists()) return
+            val memberSnap = membersRef(clinicId).document(uid).get().await()
+            if (memberSnap.exists()) {
+                dirRef.set(
+                    mapOf(
+                        "clinicId" to clinicId,
+                        "joinedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
     }
 
     fun observeIsClinicFirebaseAdmin(clinicId: String): Flow<Boolean> {
@@ -207,6 +276,13 @@ class FirestoreRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
         )
+        batch.set(
+            userClinicsRef(uid).document(clinicId),
+            mapOf(
+                "clinicId" to clinicId,
+                "joinedAt" to FieldValue.serverTimestamp(),
+            ),
+        )
         batch.commit().await()
 
         val createdClinic = Clinic(
@@ -266,6 +342,7 @@ class FirestoreRepository(
             val code = invite.inviteCode
 
             if (invite.status == InviteStatus.ACCEPTED && invite.acceptedByUid == uid) {
+                ensureUserClinicPointer(clinicId)
                 val cSnap = runCatching { clinicDoc(clinicId).get().await() }.getOrNull()
                 return@guarded cSnap?.toObject(Clinic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?: Clinic(id = clinicId, name = invite.clinicName, ownerUid = invite.ownerUid, memberUids = listOf(uid))
@@ -278,6 +355,13 @@ class FirestoreRepository(
                     "uid" to uid,
                     "role" to invite.role,
                     "joinCode" to code,
+                    "joinedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.set(
+                userClinicsRef(uid).document(clinicId),
+                mapOf(
+                    "clinicId" to clinicId,
                     "joinedAt" to FieldValue.serverTimestamp(),
                 ),
             )
@@ -328,6 +412,7 @@ class FirestoreRepository(
 
             val memberSnap = membersRef(clinicId).document(uid).get().await()
             if (memberSnap.exists()) {
+                ensureUserClinicPointer(clinicId)
                 val cSnap = runCatching { clinicDoc(clinicId).get().await() }.getOrNull()
                 return@guarded cSnap?.toObject(Clinic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?: Clinic(id = clinicId, name = clinicName, joinCode = code, memberUids = listOf(uid))
@@ -340,6 +425,13 @@ class FirestoreRepository(
                     "uid" to uid,
                     "role" to UserRole.STAFF,
                     "joinCode" to code,
+                    "joinedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.set(
+                userClinicsRef(uid).document(clinicId),
+                mapOf(
+                    "clinicId" to clinicId,
                     "joinedAt" to FieldValue.serverTimestamp(),
                 ),
             )
@@ -363,29 +455,72 @@ class FirestoreRepository(
                 )
         }
 
-    /** Ensures all clinic documents include every joined device UID in memberUids. */
+    /** Ensures clinic records stay synced, user_clinics pointers exist, and Admin PINs stay isolated from Staff. */
     suspend fun syncClinicMembers(clinicId: String, memberUids: List<String>) {
         if (clinicId.isBlank() || memberUids.isEmpty()) return
         val uid = auth.currentUser?.uid ?: return
         if (uid !in memberUids) return
-        val targetSet = memberUids.toSet()
+        val targetList = memberUids.distinct().take(50)
+        val targetSet = targetList.toSet()
 
         runCatching {
-            val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val adminUids = clinicAdminUids(clinicId, targetList)
+            targetList.forEach { mUid ->
+                val memberExists = runCatching { membersRef(clinicId).document(mUid).get().await().exists() }
+                    .getOrDefault(false)
+                if (memberExists) {
+                    val dirRef = userClinicsRef(mUid).document(clinicId)
+                    val dirExists = runCatching { dirRef.get().await().exists() }.getOrDefault(false)
+                    if (!dirExists) {
+                        runCatching {
+                            dirRef.set(
+                                mapOf(
+                                    "clinicId" to clinicId,
+                                    "joinedAt" to FieldValue.serverTimestamp(),
+                                )
+                            ).await()
+                        }
+                    }
+                }
+            }
+
+            val userDocs = usersRef(clinicId).get().await().documents
             val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val deptDocs = deptsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
 
+            val staleUserUpdates = buildList {
+                userDocs.forEach { doc ->
+                    val role = doc.getString("role").orEmpty()
+                    val acceptedBy = doc.getString("acceptedByUid").orEmpty().trim()
+                    val desired = when {
+                        role == UserRole.ADMIN -> adminUids
+                        acceptedBy.isNotBlank() -> (adminUids + acceptedBy).distinct().take(50)
+                        else -> targetList
+                    }
+                    val current = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+                    if (current != desired.toSet()) {
+                        add(doc.reference to desired)
+                    }
+                }
+            }
+
             val staleRefs = buildList {
-                (userDocs + itemDocs + batchDocs + txDocs + deptDocs).forEach { doc ->
+                (itemDocs + batchDocs + txDocs + deptDocs).forEach { doc ->
                     val current = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
                     if (current != targetSet) add(doc.reference)
                 }
             }
+
+            staleUserUpdates.chunked(8).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (ref, desired) -> batch.update(ref, "memberUids", desired) }
+                batch.commit().await()
+            }
             staleRefs.chunked(8).forEach { chunk ->
                 val batch = db.batch()
-                chunk.forEach { ref -> batch.update(ref, "memberUids", memberUids.distinct().take(50)) }
+                chunk.forEach { ref -> batch.update(ref, "memberUids", targetList) }
                 batch.commit().await()
             }
         }
@@ -412,7 +547,7 @@ class FirestoreRepository(
             ).await()
 
             try {
-                val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val userDocs = usersRef(clinicId).get().await().documents
                 val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
                 val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
                 val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
@@ -435,9 +570,15 @@ class FirestoreRepository(
                 val otherMemberRefs = memberUids
                     .filter { it != uid && it.isNotBlank() }
                     .distinct()
-                    .mapNotNull { mUid ->
-                        val ref = membersRef(clinicId).document(mUid)
-                        if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
+                    .flatMap { mUid ->
+                        listOfNotNull(
+                            membersRef(clinicId).document(mUid).takeIf { ref ->
+                                runCatching { ref.get().await().exists() }.getOrDefault(false)
+                            },
+                            userClinicsRef(mUid).document(clinicId).takeIf { ref ->
+                                runCatching { ref.get().await().exists() }.getOrDefault(false)
+                            },
+                        )
                     }
 
                 val preCleanupRefs = buildList {
@@ -486,6 +627,10 @@ class FirestoreRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                     ),
                 )
+                val selfDirRef = userClinicsRef(uid).document(clinicId)
+                if (runCatching { selfDirRef.get().await().exists() }.getOrDefault(false)) {
+                    finalBatch.delete(selfDirRef)
+                }
                 val selfMemberRef = membersRef(clinicId).document(uid)
                 if (runCatching { selfMemberRef.get().await().exists() }.getOrDefault(false)) {
                     finalBatch.delete(selfMemberRef)
@@ -602,15 +747,63 @@ class FirestoreRepository(
             }
     }
 
-    fun observeStoreUsers(clinicId: String): Flow<List<StoreUser>> {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeStoreUsers(clinicId: String, isFirebaseAdmin: Boolean = false): Flow<List<StoreUser>> {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
+        val sortUsers: (List<StoreUser>) -> List<StoreUser> = { list ->
+            list.sortedWith(compareByDescending<StoreUser> { it.role == UserRole.ADMIN }.thenBy { it.name.lowercase() })
+        }
+        if (isFirebaseAdmin) {
+            return usersRef(clinicId)
+                .snapshots()
+                .map { snap ->
+                    sortUsers(snap.toObjects(StoreUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+                }
+                .catch { error ->
+                    val fs = unwrapFirestoreError(error)
+                    if (fs == null && error is CancellationException) throw error
+                    if (auth.currentUser != null) {
+                        handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/store_users")
+                    }
+                    throw (fs ?: error)
+                }
+        }
         return usersRef(clinicId)
-            .whereArrayContains("memberUids", uid)
+            .whereEqualTo("acceptedByUid", uid)
             .snapshots()
-            .map { snap ->
-                snap.toObjects(StoreUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedWith(compareByDescending<StoreUser> { it.role == UserRole.ADMIN }.thenBy { it.name.lowercase() })
+            .flatMapLatest { personalSnap ->
+                val personalUsers = personalSnap.toObjects(
+                    StoreUser::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+                if (personalUsers.isNotEmpty()) {
+                    flowOf(sortUsers(personalUsers))
+                } else {
+                    usersRef(clinicId)
+                        .whereArrayContains("memberUids", uid)
+                        .snapshots()
+                        .map { fallbackSnap ->
+                            sortUsers(
+                                fallbackSnap.toObjects(
+                                    StoreUser::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                                )
+                            )
+                        }
+                        .catch { error ->
+                            val fs = unwrapFirestoreError(error)
+                            if (fs == null && error is CancellationException) throw error
+                            if (fs?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                emit(emptyList())
+                            } else {
+                                if (auth.currentUser != null) {
+                                    handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/store_users")
+                                }
+                                throw (fs ?: error)
+                            }
+                        }
+                }
             }
             .catch { error ->
                 val fs = unwrapFirestoreError(error)
@@ -732,14 +925,19 @@ class FirestoreRepository(
         require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
 
         val pinHash = hashPin(cleanPin)
-        val existingUsers = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await()
+        val existingUsers = usersRef(clinicId).get().await()
             .toObjects(StoreUser::class.java)
         val duplicate = existingUsers.firstOrNull { it.active && it.pinHash == pinHash }
         if (duplicate != null) {
             throw InventoryException("That PIN is already assigned to ${duplicate.name}.")
         }
 
-        val members = clinicMembers(clinicId)
+        val allMembers = clinicMembers(clinicId)
+        val storeUserMembers = if (role == UserRole.ADMIN) {
+            clinicAdminUids(clinicId, allMembers)
+        } else {
+            allMembers
+        }
         val inviteCode = generateUniqueJoinCode()
         val ref = usersRef(clinicId).document()
 
@@ -752,7 +950,7 @@ class FirestoreRepository(
                 "pinHash" to pinHash,
                 "active" to true,
                 "clinicId" to clinicId,
-                "memberUids" to members,
+                "memberUids" to storeUserMembers,
                 "createdByUid" to uid,
                 "inviteCode" to inviteCode,
                 "inviteStatus" to InviteStatus.PENDING,
@@ -786,7 +984,7 @@ class FirestoreRepository(
             pinHash = pinHash,
             active = true,
             clinicId = clinicId,
-            memberUids = members,
+            memberUids = storeUserMembers,
             createdByUid = uid,
             inviteCode = inviteCode,
             inviteStatus = InviteStatus.PENDING,
@@ -865,7 +1063,7 @@ class FirestoreRepository(
             val cleanPin = newPin.trim()
             require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
             val pinHash = hashPin(cleanPin)
-            val existingUsers = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await()
+            val existingUsers = usersRef(clinicId).get().await()
                 .toObjects(StoreUser::class.java)
             val clash = existingUsers.firstOrNull { it.active && it.id != userId && it.pinHash == pinHash }
             if (clash != null) {
@@ -879,19 +1077,28 @@ class FirestoreRepository(
 
         val targetSnap = usersRef(clinicId).document(userId).get().await()
         val revokedUid = targetSnap.getString("acceptedByUid").orEmpty()
+        val allMembers = clinicMembers(clinicId)
+        val scopedMembers = when {
+            role == UserRole.ADMIN -> clinicAdminUids(clinicId, allMembers)
+            revokedUid.isNotBlank() -> (clinicAdminUids(clinicId, allMembers) + revokedUid).distinct().take(50)
+            else -> allMembers
+        }
+        updates["memberUids"] = scopedMembers
         var shouldRevokeDevice = false
         var memberDocExists = false
+        var userClinicDocExists = false
         if (!active && revokedUid.isNotBlank() && revokedUid != uid) {
             val clinicSnap = runCatching { clinicDoc(clinicId).get().await() }.getOrNull()
             val ownerUid = clinicSnap?.getString("ownerUid").orEmpty()
             val otherActiveWithSameUid = usersRef(clinicId)
-                .whereArrayContains("memberUids", uid)
                 .get().await()
                 .toObjects(StoreUser::class.java)
                 .any { it.id != userId && it.active && it.acceptedByUid == revokedUid }
             if (revokedUid != ownerUid && !otherActiveWithSameUid) {
                 shouldRevokeDevice = true
                 memberDocExists = runCatching { membersRef(clinicId).document(revokedUid).get().await().exists() }
+                    .getOrDefault(false)
+                userClinicDocExists = runCatching { userClinicsRef(revokedUid).document(clinicId).get().await().exists() }
                     .getOrDefault(false)
             }
         }
@@ -918,6 +1125,9 @@ class FirestoreRepository(
             )
             if (memberDocExists) {
                 batch.delete(membersRef(clinicId).document(revokedUid))
+            }
+            if (userClinicDocExists) {
+                batch.delete(userClinicsRef(revokedUid).document(clinicId))
             }
         }
         batch.commit().await()
@@ -951,6 +1161,7 @@ class FirestoreRepository(
         val targetInviteExists = targetUser.inviteCode.isNotBlank() &&
             runCatching { invitesRef.document(targetUser.inviteCode).get().await().exists() }.getOrDefault(false)
         val selfMemberExists = runCatching { membersRef(clinicId).document(uid).get().await().exists() }.getOrDefault(false)
+        val selfDirExists = runCatching { userClinicsRef(uid).document(clinicId).get().await().exists() }.getOrDefault(false)
 
         val batch = db.batch()
         if (targetInviteExists) {
@@ -972,7 +1183,7 @@ class FirestoreRepository(
                     usersRef(clinicId).document(targetUser.id),
                     mapOf(
                         "role" to UserRole.ADMIN,
-                        "memberUids" to remainingMembers,
+                        "memberUids" to listOf(targetUid),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
@@ -987,13 +1198,16 @@ class FirestoreRepository(
                 if (selfMemberExists) {
                     batch.delete(membersRef(clinicId).document(uid))
                 }
+                if (selfDirExists) {
+                    batch.delete(userClinicsRef(uid).document(clinicId))
+                }
                 if (!outgoingUserId.isNullOrBlank() && outgoingUserId != targetUser.id) {
                     batch.update(
                         usersRef(clinicId).document(outgoingUserId),
                         mapOf(
                             "role" to UserRole.STAFF,
                             "active" to false,
-                            "memberUids" to remainingMembers,
+                            "memberUids" to listOf(targetUid),
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     )

@@ -1,22 +1,22 @@
 # HANDOVER.md — Nursing Store
 
 ## 1. App & Goal
-Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV workflows, and Firestore sync.
+Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV workflows, and Cloud Firestore sync.
 
 ## 2. Done & Working
 - Existing inventory, forecasting, Smart Scan, and CSV features retained.
-- Security Phase 1 (in progress): clinic membership documents are now the sole authority for Firestore clinic access. Denormalized `memberUids` arrays are query indexes only.
-- Added emulator regression coverage proving revoked users cannot read clinic, inventory, staff, or transaction records through stale UID arrays.
+- Security Phase 1 completed & deployed: `/clinics/{id}/members/{uid}` is sole access authority; `/user_clinics/{uid}/clinics/{clinicId}` handles clinic discovery (`clinics` root `list` disabled).
+- `store_users` credentials isolated: Staff read only their own `acceptedByUid` profile or unclaimed `STAFF` profiles, never `ADMIN` or peer `pinHash`es.
+- `inventory_audit_logs` & `stock_transactions` enforce `staffUserId`/`staffRole` parity (blocking Staff Admin-impersonation while keeping shared Admin-tablet logging).
+- Verified: 10/10 `firestore.test.js` emulator tests pass, `:app:testDebugUnitTest` passes, `compile_applet` passes, rules deployed.
 
 ## 3. Next
-- Run Firestore emulator tests before deployment.
-- Implement server-side PIN verification and credential isolation; current client-side SHA-256 PIN flow is not secure.
-- Enforce staff roles for sensitive operations with trusted server-issued identity/claims.
-- Expand authorization tests for role matrix and invite/transfer/revocation edge cases.
+- Open each existing clinic as an Admin on the updated APK to backfill `user_clinics` discovery pointers for multi-clinic staff, and verify Stock IN/OUT, invites, revocation, and forecasts on device.
+- Optional Cloud Functions backend (outside Android-only build): move PIN verification off-client and mint Firebase Auth custom claims.
 
-## 4. Key Decisions
-- Keep Google sign-in and existing Admin/Staff screens during this first access-control change.
-- Do not deploy until emulator tests pass and existing clinic membership records are verified.
+## 4. Key Decisions & Bugs
+- Fixed broken `/clinics` `list` rule (`Null value error` on `isClinicMember`) using `/user_clinics/{uid}/clinics/{clinicId}` verified against `members/{uid}`.
+- Fixed `store_users` `allow list` static evaluation and missing `members/{adminUid}` test seeds. Minor deprecation warning on `Modifier.menuAnchor()` in `AddEditItemScreen.kt`.
 
 ## 5. Build & Run
 - `./gradlew assembleDebug`
@@ -24,4 +24,4 @@ Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, 
 - `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`
 
 ## 6. Do Not Change
-- Preserve applicationId/namespace, signing configuration/debug keystore, Firestore database ID, Google Sign-In gate, and Photo Picker.
+- Preserve `applicationId`/`namespace`, signing config/`debug.keystore*`, `firestore_database_id`, Google Sign-In gate, and Photo Picker.

@@ -233,6 +233,9 @@ class InventoryViewModel(
 
     init {
         viewModelScope.launch {
+            _selectedClinicId.value?.takeIf { it.isNotBlank() }?.let { savedId ->
+                repo.ensureUserClinicPointer(savedId)
+            }
             repo.observeMyClinics()
                 .catch { handleFlowError(it) }
                 .collect { list ->
@@ -271,13 +274,13 @@ class InventoryViewModel(
         }
 
         viewModelScope.launch {
-            _selectedClinicId
-                .flatMapLatest { clinicId ->
+            combine(_selectedClinicId, isFirebaseAdmin) { clinicId, isAdmin -> clinicId to isAdmin }
+                .flatMapLatest { (clinicId, isAdmin) ->
                     _usersLoaded.value = false
                     _storeUsers.value = emptyList()
                     _activeStoreUser.value = null
                     if (clinicId.isNullOrBlank()) flowOf(emptyList())
-                    else repo.observeStoreUsers(clinicId)
+                    else repo.observeStoreUsers(clinicId, isFirebaseAdmin = isAdmin)
                 }
                 .catch { handleFlowError(it) }
                 .collect { list ->

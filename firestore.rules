@@ -223,15 +223,19 @@ service cloud.firestore {
         && data.actorFirebaseUid is string && data.actorFirebaseUid.size() >= 1 && data.actorFirebaseUid.size() <= 128
         && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
         && data.staffUserId is string && data.staffUserId.size() <= 128
-        && data.staffRole is string && data.staffRole.size() <= 20
+        && data.staffRole in ['ADMIN', 'STAFF', '']
         && (
-          data.staffUserId == '' ||
+          (data.staffUserId == '' && (data.staffRole in ['STAFF', ''] || isClinicAdmin(clinicId))) ||
           (
+            data.staffUserId != '' &&
             exists(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)) &&
             (
               get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid ||
-              get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == '' ||
-              data.actorFirebaseUid in get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.memberUids
+              (
+                get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == '' &&
+                data.actorFirebaseUid in get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.memberUids
+              ) ||
+              isClinicAdmin(clinicId)
             ) &&
             get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.active == true &&
             get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.name == data.staffName &&
@@ -386,9 +390,29 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /user_clinics/{uid}/clinics/{clinicId} {
+      allow get, list: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow create, update: if isSignedIn()
+        && isValidId(uid)
+        && isValidId(clinicId)
+        && (request.auth.uid == uid || isClinicAdmin(clinicId))
+        && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid))
+        && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.uid == uid
+        && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.role in ['ADMIN', 'STAFF']
+        && incoming().keys().hasAll(['clinicId', 'joinedAt'])
+        && incoming().keys().hasOnly(['clinicId', 'joinedAt'])
+        && incoming().clinicId == clinicId
+        && incoming().joinedAt is timestamp
+        && incoming().joinedAt <= request.time;
+      allow delete: if isSignedIn()
+        && isValidId(uid)
+        && isValidId(clinicId)
+        && (request.auth.uid == uid || isClinicAdmin(clinicId));
+    }
+
     match /clinics/{clinicId} {
       allow get: if isSignedIn() && isValidId(clinicId) && isClinicMember(clinicId);
-      allow list: if isSignedIn() && isClinicMember(clinicId);
+      allow list: if false;
       allow create: if isSignedIn()
         && isValidId(clinicId)
         && isValidClinic(incoming())
@@ -462,8 +486,26 @@ service cloud.firestore {
       }
 
       match /store_users/{userId} {
-        allow get: if isSignedIn() && isValidId(userId) && isClinicMember(clinicId) && (isClinicAdmin(clinicId) || (request.auth.uid in existing().memberUids && existing().active == true));
-        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isClinicMember(clinicId)
+          && (
+            isClinicAdmin(clinicId) ||
+            (existing().acceptedByUid == request.auth.uid && existing().active == true) ||
+            (
+              existing().acceptedByUid == '' &&
+              existing().role == 'STAFF' &&
+              existing().active == true &&
+              request.auth.uid in existing().memberUids
+            )
+          );
+        allow list: if isSignedIn()
+          && isClinicMember(clinicId)
+          && (
+            isClinicAdmin(clinicId) ||
+            existing().acceptedByUid == request.auth.uid ||
+            request.auth.uid in existing().memberUids
+          );
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidStoreUser(incoming(), clinicId)
@@ -663,6 +705,8 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operationId == incoming().auditOperationId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.itemId == incoming().itemId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.actorFirebaseUid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.staffUserId == incoming().staffUserId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.staffRole == incoming().staffRole
           && (
             (incoming().type == 'IN' &&
               getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation in ['STOCK_IN', 'OPENING_BALANCE', 'CSV_IMPORT'] &&
