@@ -77,6 +77,7 @@ data class Clinic(
     val joinCode: String = "",
     val ownerUid: String = "",
     val memberUids: List<String> = emptyList(),
+    val lastOperationId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -115,6 +116,7 @@ data class InventoryItem(
     val currentStock: Int = 0,
     /** Incremented atomically with every stock/batch movement to detect stale batch snapshots. */
     val batchRevision: Long = 0L,
+    val lastStockOperationId: String = "",
     val reorderLevel: Int = 0,
     val batchNumber: String = "",
     val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
