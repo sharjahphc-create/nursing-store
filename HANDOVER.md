@@ -12,6 +12,7 @@ Its goal is fast, safe supply tracking with FEFO batch expiry control, Smart Pro
 - CSV import/export, admin stock alerts, deployed Firestore rules, and 14 passing Smart Scan unit tests.
 - Audit implementation in progress on branch `feature/immutable-stock-audit`: stock IN/OUT/disposal, opening balances, CSV-created items, and item detail edits now write structured `inventory_audit_logs` records atomically with their corresponding Firestore writes.
 - Audit records capture authenticated Firebase UID, internal staff identity (validated against the clinic user record when supplied), item-level before/after balances, and structured batch-level quantity changes.
+- Stock transaction documents reference the same fresh audit operation ID; Firestore Rules cross-check movement type, quantity delta, item before/after balance, and affected batch IDs.
 - Firestore rules now require an associated audit event for item/batch creation and stock/batch quantity changes; audit log documents are append-only during normal clinic use; deletion is permitted only inside the explicit clinic-destruction cleanup workflow. `batchRevision` is now accepted by the item rules.
 - Data screen includes recent audit entries and a detailed audit CSV export. CSV import is create-only and rejects existing item codes rather than silently overwriting stock.
 - Rules tests have been updated for atomic audit writes, rejection of unaudited stock changes, and immutable audit records. Tests/build have not yet been run in this environment.
