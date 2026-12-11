@@ -86,6 +86,19 @@ class FirestoreRepository(
                 .call(mapOf("clinicId" to clinicId)).await().data as? Map<*, *>
             (response?.get("migrated") as? Number)?.toInt() ?: 0
         }
+
+    suspend fun revokeStaffSession(clinicId: String): Result<Unit> =
+        guarded(OperationType.UPDATE, "staff_sessions/${auth.currentUser?.uid}/clinics/$clinicId") {
+            requireUserId()
+            functions.getHttpsCallable("revokeStaffSession")
+                .call(mapOf("clinicId" to clinicId)).await()
+            Unit
+        }
+
+    private suspend fun revokeStaffUserSessions(clinicId: String, storeUserId: String) {
+        functions.getHttpsCallable("revokeStaffUserSessions")
+            .call(mapOf("clinicId" to clinicId, "storeUserId" to storeUserId)).await()
+    }
     private val alertsRef = db.collection("clinic_alerts")
 
     private fun clinicDoc(clinicId: String) = clinicsRef.document(clinicId)
@@ -1102,6 +1115,9 @@ class FirestoreRepository(
 
         val targetSnap = usersRef(clinicId).document(userId).get().await()
         val revokedUid = targetSnap.getString("acceptedByUid").orEmpty()
+        if (!active || role != targetSnap.getString("role")) {
+            revokeStaffUserSessions(clinicId, userId)
+        }
         if (cleanNewPin != null) setStaffPinCredential(clinicId, userId, cleanNewPin)
         val allMembers = clinicMembers(clinicId)
         val scopedMembers = when {
