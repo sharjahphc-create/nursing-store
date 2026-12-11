@@ -1014,6 +1014,7 @@ class FirestoreRepository(
                     t.set(openingTxRef, mapOf(
                         "itemId" to itemId, "itemCode" to normalizedItem.itemCode.take(128),
                         "itemName" to normalizedItem.name.take(200), "type" to TxType.IN,
+                        "auditOperationId" to openingTxRef.id,
                         "quantity" to initialQty, "staffName" to "Opening balance",
                         "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "Initial stock",
                         "clinicId" to clinicId, "memberUids" to members,
@@ -1241,6 +1242,7 @@ class FirestoreRepository(
                         t.set(txRef, mapOf(
                             "itemId" to itemId, "itemCode" to item.itemCode.take(128),
                             "itemName" to item.name.take(200), "type" to TxType.IN,
+                            "auditOperationId" to txRef.id,
                             "quantity" to initialQty, "staffName" to "CSV Import",
                             "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
                             "clinicId" to clinicId, "memberUids" to members,
@@ -1488,6 +1490,7 @@ class FirestoreRepository(
                     "itemCode" to itemCode,
                     "itemName" to (snap.getString("name") ?: "").take(200),
                     "type" to TxType.IN,
+                    "auditOperationId" to logRef.id,
                     "quantity" to quantity,
                     "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
                     "staffUserId" to staffUserId.trim().take(128),
@@ -1780,6 +1783,7 @@ class FirestoreRepository(
                     "itemCode" to itemCode,
                     "itemName" to (snap.getString("name") ?: "").take(200),
                     "type" to type,
+                    "auditOperationId" to logRef.id,
                     "quantity" to quantity,
                     "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
                     "staffUserId" to staffUserId.trim().take(128),
