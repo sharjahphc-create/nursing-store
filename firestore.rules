@@ -43,13 +43,66 @@ service cloud.firestore {
     }
 
     function isValidClinic(data) {
-      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
         && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && isBoundedUidList(data.memberUids)
         && data.createdAt is timestamp && data.createdAt <= request.time
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBoundedUidList(arr) {
+      return arr is list && arr.size() >= 1 && arr.size() <= 50 && arr[0] is string;
+    }
+
+    function isClinicMember(clinicId) {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) ||
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/clinics/$(clinicId)).data.memberUids)
+      );
+    }
+
+    function isClinicAdmin(clinicId) {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN') ||
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+          get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid)
+      );
+    }
+
+    function isValidClinic(data) {
+      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
+        && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isBoundedUidList(data.memberUids)
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && (!('deleting' in data) || data.deleting is bool)
         && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -368,7 +421,7 @@ service cloud.firestore {
                 exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(incoming().ownerUid))
               )
             ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'updatedAt', 'deleting'])
           ) ||
           (
             incoming().ownerUid == existing().ownerUid &&
@@ -519,7 +572,7 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId);
+        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
 
       match /inventory_batches/{batchId} {
@@ -556,13 +609,12 @@ service cloud.firestore {
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid)
           );
         // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
-        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId);
+        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
 
       match /inventory_audit_logs/{auditId} {
         allow get: if isSignedIn() && isValidId(auditId) && isClinicMember(clinicId);
-        allow list: if isSignedIn() && isClinicMember(clinicId)
-          && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && isClinicMember(clinicId);
         allow create: if isSignedIn()
           && isValidId(auditId)
           && isClinicMember(clinicId)
@@ -570,7 +622,8 @@ service cloud.firestore {
           && incoming().actorFirebaseUid == request.auth.uid
           && request.auth.uid in incoming().memberUids;
         // Audit history is append-only. Corrections must be new events.
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isSignedIn() && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
 
       match /stock_transactions/{txId} {
@@ -588,7 +641,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
         // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
         // Detailed inventory_audit_logs remain immutable and preserve the audit record.
-        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId);
+        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
     }
   }
