@@ -133,6 +133,7 @@ data class InventoryItem(
     val batchRevision: Long = 0L,
     val lastStockOperationId: String = "",
     val reorderLevel: Int = 0,
+    val maxQuantity: Int = 0,
     val batchNumber: String = "",
     val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
     val expiryDate: String = "", // YYYY-MM-DD, blank when not applicable
@@ -241,6 +242,10 @@ data class StoreUser(
 enum class ExpiryState { NONE, OK, SOON, EXPIRED }
 
 fun InventoryItem.isLowStock(): Boolean = !discontinued && currentStock <= reorderLevel
+
+fun InventoryItem.suggestedRequestQuantity(): Int =
+    if (maxQuantity > 0) (maxQuantity - currentStock).coerceAtLeast(0)
+    else (reorderLevel - currentStock).coerceAtLeast(0)
 
 fun InventoryItem.expiryState(today: LocalDate = LocalDate.now(), soonDays: Long = 30): ExpiryState {
     if (expiryDate.isBlank()) return ExpiryState.NONE

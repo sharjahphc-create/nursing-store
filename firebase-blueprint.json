@@ -94,6 +94,7 @@
         "batchRevision": { "type": "integer" },
         "lastStockOperationId": { "type": "string" },
         "reorderLevel": { "type": "integer" },
+        "maxQuantity": { "type": "integer" },
         "batchNumber": { "type": "string" },
         "mfgDate": { "type": "string" },
         "expiryDate": { "type": "string" },

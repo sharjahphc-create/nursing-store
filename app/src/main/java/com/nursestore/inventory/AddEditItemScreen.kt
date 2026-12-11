@@ -103,6 +103,7 @@ fun AddEditItemScreen(
     var unit by rememberSaveable { mutableStateOf("Pieces") }
     var stock by rememberSaveable { mutableStateOf("0") }
     var reorder by rememberSaveable { mutableStateOf("10") }
+    var maxQty by rememberSaveable { mutableStateOf("") }
     var batch by rememberSaveable { mutableStateOf("") }
     var mfgDate by rememberSaveable { mutableStateOf("") }
     var expiry by rememberSaveable { mutableStateOf("") }
@@ -127,6 +128,7 @@ fun AddEditItemScreen(
             unit = existing.unitOfMeasure
             stock = existing.currentStock.toString()
             reorder = existing.reorderLevel.toString()
+            maxQty = if (existing.maxQuantity > 0) existing.maxQuantity.toString() else ""
             batch = existing.batchNumber
             mfgDate = existing.mfgDate
             expiry = existing.expiryDate
@@ -211,11 +213,15 @@ fun AddEditItemScreen(
 
     val stockInt = stock.toIntOrNull()
     val reorderInt = reorder.toIntOrNull()
+    val maxQtyInt = if (maxQty.isBlank()) 0 else maxQty.toIntOrNull()
+    val maxQtyTooLow = maxQtyInt != null && maxQtyInt > 0 && reorderInt != null && maxQtyInt < reorderInt
     val valid = code.isNotBlank() &&
         name.isNotBlank() &&
         barcodeConflict == null &&
         dateValidation.isValid &&
         reorderInt != null && reorderInt >= 0 &&
+        maxQtyInt != null && maxQtyInt >= 0 &&
+        !maxQtyTooLow &&
         (isEdit || (stockInt != null && stockInt >= 0)) &&
         !saving
 
@@ -456,15 +462,16 @@ fun AddEditItemScreen(
                 }
             }
 
+            OutlinedTextField(
+                value = unit,
+                onValueChange = { unit = it },
+                label = { Text("Unit") },
+                singleLine = true,
+                colors = fieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = unit,
-                    onValueChange = { unit = it },
-                    label = { Text("Unit") },
-                    singleLine = true,
-                    colors = fieldColors(),
-                    modifier = Modifier.weight(1f),
-                )
                 OutlinedTextField(
                     value = reorder,
                     onValueChange = { reorder = it.filter(Char::isDigit).take(7) },
@@ -473,6 +480,20 @@ fun AddEditItemScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = fieldColors(),
                     modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = maxQty,
+                    onValueChange = { maxQty = it.filter(Char::isDigit).take(7) },
+                    label = { Text("Max qty (optional)") },
+                    placeholder = { Text("Not set") },
+                    singleLine = true,
+                    isError = maxQtyTooLow,
+                    supportingText = if (maxQtyTooLow) ({
+                        Text("Must be \u2265 reorder level")
+                    }) else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors(),
+                    modifier = Modifier.weight(1f).testTag("max_quantity_input"),
                 )
             }
 
@@ -669,6 +690,7 @@ fun AddEditItemScreen(
                         unitOfMeasure = unit.trim().ifBlank { "Pieces" },
                         currentStock = stockInt ?: existing?.currentStock ?: 0,
                         reorderLevel = reorderInt ?: 0,
+                        maxQuantity = maxQtyInt ?: 0,
                         batchNumber = batch.trim(),
                         mfgDate = mfgDate.trim(),
                         expiryDate = expiry,

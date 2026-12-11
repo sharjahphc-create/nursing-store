@@ -567,7 +567,7 @@ class FirestoreRepository(
             .map { snap ->
                 snap.toObjects(StockTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.timestamp ?: Timestamp(0, 0) }
-                    .take(500)
+                    .take(3000)
             }
             .catch { error ->
                 val fs = unwrapFirestoreError(error)
@@ -1079,10 +1079,17 @@ class FirestoreRepository(
             val members = clinicMembers(clinicId)
             val itemId = docIdFor(item.itemCode)
             val ref = itemsRef(clinicId).document(itemId)
+            val cleanReorder = item.reorderLevel.coerceIn(0, 10_000_000)
+            val cleanMax = item.maxQuantity.coerceIn(0, 10_000_000)
+            require(cleanMax == 0 || cleanMax >= cleanReorder) {
+                "Maximum quantity must be at least the reorder level."
+            }
             val effectiveExpiry = item.expiryDate.ifBlank { bestBeforeDate }.trim().take(20)
             val normalizedItem = item.copy(
                 itemCode = item.itemCode.trim().ifBlank { "ITEM" }.take(128),
                 name = item.name.trim().ifBlank { "Unnamed item" }.take(200),
+                reorderLevel = cleanReorder,
+                maxQuantity = cleanMax,
                 expiryDate = effectiveExpiry,
             )
             val shouldCreateInitialBatch = normalizedItem.currentStock > 0 ||
@@ -1156,6 +1163,11 @@ class FirestoreRepository(
     ): Result<Unit> =
         guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/${item.id}") {
             val members = clinicMembers(clinicId)
+            val cleanReorder = item.reorderLevel.coerceIn(0, 10_000_000)
+            val cleanMax = item.maxQuantity.coerceIn(0, 10_000_000)
+            require(cleanMax == 0 || cleanMax >= cleanReorder) {
+                "Maximum quantity must be at least the reorder level."
+            }
             val updates = mutableMapOf<String, Any>(
                 "barcode" to item.barcode.trim().take(128),
                 "name" to item.name.trim().ifBlank { "Unnamed item" }.take(200),
@@ -1164,7 +1176,8 @@ class FirestoreRepository(
                 "packageSize" to item.packageSize.trim().take(80),
                 "category" to item.category.trim().ifBlank { "Consumables" }.take(80),
                 "unitOfMeasure" to item.unitOfMeasure.trim().ifBlank { "Pieces" }.take(40),
-                "reorderLevel" to item.reorderLevel.coerceIn(0, 10_000_000),
+                "reorderLevel" to cleanReorder,
+                "maxQuantity" to cleanMax,
                 "batchNumber" to item.batchNumber.trim().take(80),
                 "mfgDate" to item.mfgDate.trim().take(20),
                 "expiryDate" to item.expiryDate.trim().take(20),
@@ -1191,6 +1204,7 @@ class FirestoreRepository(
                     "category" to before.getString("category").orEmpty(),
                     "unitOfMeasure" to before.getString("unitOfMeasure").orEmpty(),
                     "reorderLevel" to (before.getLong("reorderLevel") ?: 0L).toInt(),
+                    "maxQuantity" to (before.getLong("maxQuantity") ?: 0L).toInt(),
                     "batchNumber" to before.getString("batchNumber").orEmpty(),
                     "mfgDate" to before.getString("mfgDate").orEmpty(),
                     "expiryDate" to before.getString("expiryDate").orEmpty(),
@@ -1207,6 +1221,7 @@ class FirestoreRepository(
                     "category" to updates["category"].toString(),
                     "unitOfMeasure" to updates["unitOfMeasure"].toString(),
                     "reorderLevel" to (updates["reorderLevel"] as Int),
+                    "maxQuantity" to (updates["maxQuantity"] as Int),
                     "batchNumber" to updates["batchNumber"].toString(),
                     "mfgDate" to updates["mfgDate"].toString(),
                     "expiryDate" to updates["expiryDate"].toString(),
@@ -1461,10 +1476,12 @@ class FirestoreRepository(
                         1 // created
                     } else {
                         // Existing item: NEVER alter currentStock, batchRevision, or batches.
-                        // Safely update only supply store linkage (and blank barcode if CSV provided one).
+                        // Safely update only supply store linkage, optional maxQuantity, and blank barcode.
                         val existingDeptId = existingSnap.getString("supplyDepartmentId").orEmpty()
                         val existingDeptName = existingSnap.getString("supplyDepartmentName").orEmpty()
                         val existingBarcode = existingSnap.getString("barcode").orEmpty()
+                        val existingReorderLevel = (existingSnap.getLong("reorderLevel") ?: 0L).toInt()
+                        val existingMaxQty = (existingSnap.getLong("maxQuantity") ?: 0L).toInt()
                         val existingStock = (existingSnap.getLong("currentStock") ?: 0L).toInt()
                         val existingName = existingSnap.getString("name").orEmpty().ifBlank { item.name }
                         val existingCode = existingSnap.getString("itemCode").orEmpty().ifBlank { item.itemCode }
@@ -1482,6 +1499,12 @@ class FirestoreRepository(
                             oldValues["supplyDepartmentName"] = existingDeptName
                             newValues["supplyDepartmentId"] = effectiveDeptId
                             newValues["supplyDepartmentName"] = effectiveDeptName
+                        }
+                        val cleanMaxQty = item.maxQuantity.coerceIn(0, 10_000_000)
+                        if (cleanMaxQty > 0 && cleanMaxQty != existingMaxQty && cleanMaxQty >= existingReorderLevel) {
+                            updateFields["maxQuantity"] = cleanMaxQty
+                            oldValues["maxQuantity"] = existingMaxQty
+                            newValues["maxQuantity"] = cleanMaxQty
                         }
                         val cleanBarcode = item.barcode.trim().take(128)
                         if (existingBarcode.isBlank() && cleanBarcode.isNotBlank()) {
@@ -2183,6 +2206,7 @@ class FirestoreRepository(
         "batchRevision" to 0L,
         "lastStockOperationId" to lastStockOperationId,
         "reorderLevel" to reorderLevel.coerceIn(0, 10_000_000),
+        "maxQuantity" to maxQuantity.coerceIn(0, 10_000_000),
         "batchNumber" to batchNumber.trim().take(80),
         "mfgDate" to mfgDate.trim().take(20),
         "expiryDate" to expiryDate.trim().take(20),

@@ -73,6 +73,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
 
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var showLowStockChooser by remember { mutableStateOf(false) }
+    var showFastMovingChooser by remember { mutableStateOf(false) }
     var showManageStoresSheet by remember { mutableStateOf(false) }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -112,6 +113,15 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                     departments.isEmpty() && low.all { it.supplyDepartmentName.isBlank() } -> exportLowStock(null)
                     else -> showLowStockChooser = true
                 }
+            }
+            HorizontalDivider(color = Palette.Rule)
+            ExportRow(
+                title = "Fast-moving usage",
+                body = "Top Stock OUT items with daily pace and estimated days left.",
+                action = "Export",
+                buttonTag = "export_fast_moving_button",
+            ) {
+                showFastMovingChooser = true
             }
             HorizontalDivider(color = Palette.Rule)
             ExportRow("Live stock list", "Every item with its current balance.", "Export") {
@@ -207,7 +217,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
 
         Panel("Import") {
             Text(
-                "Choose a supplier list CSV or full inventory CSV. Item code, name, and store location are required; blank phone numbers or details are ignored, and duplicate item codes are removed automatically. Existing item stock is never overwritten.",
+                "Choose a supplier list CSV or full inventory CSV. Item code, name, and store location are required; blank max quantity, phone numbers, or contact details are ignored, and duplicate item codes are removed automatically. Existing item stock is never overwritten.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
@@ -258,6 +268,19 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
             onSelect = { deptId ->
                 showLowStockChooser = false
                 exportLowStock(deptId)
+            },
+        )
+    }
+
+    if (showFastMovingChooser) {
+        FastMovingExportDialog(
+            onDismiss = { showFastMovingChooser = false },
+            onSelect = { window ->
+                showFastMovingChooser = false
+                vm.prepareFastMovingExport(window) { text, fileName ->
+                    pendingExport = text
+                    saver.launch(fileName)
+                }
             },
         )
     }
@@ -493,6 +516,59 @@ internal fun LowStockExportChooserDialog(
                         ) {
                             Text("Unassigned", style = MaterialTheme.typography.titleSmall, color = Palette.Muted)
                             StatusTag("${storeCounts.second} items", Palette.Muted, Palette.Surface)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun FastMovingExportDialog(
+    onDismiss: () -> Unit,
+    onSelect: (UsageWindow) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        title = { Text("Export fast-moving usage") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Choose how many days of Stock OUT usage to measure:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                )
+                UsageWindow.entries.forEach { window ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Palette.Paper,
+                        border = BorderStroke(1.dp, Palette.Rule),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelect(window) }
+                            .testTag("export_fast_moving_${window.days}d"),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Last ${window.label}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Palette.Ink,
+                            )
+                            Text(
+                                "${window.days} days",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Palette.ScrubDeep,
+                            )
                         }
                     }
                 }

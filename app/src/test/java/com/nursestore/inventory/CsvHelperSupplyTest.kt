@@ -135,7 +135,56 @@ class CsvHelperSupplyTest {
         assertEquals("0501234567", rows[1][2])
         assertEquals("ahmed@clinic.org", rows[1][3])
         assertEquals("CS-001", rows[1][4])
-        assertEquals("15", rows[1][11]) // shortage = 20 - 5
+        assertEquals("", rows[1][11]) // maxQuantity left blank when unset
+        assertEquals("15", rows[1][12]) // fallback suggestedRequestQty = reorderLevel (20) - currentStock (5)
+    }
+
+    @Test
+    fun suggestedRequestQuantityUsesMaxQuantityWhenSetAndFallsBackToReorderLevel() {
+        val withMax = InventoryItem(currentStock = 15, reorderLevel = 20, maxQuantity = 100)
+        assertEquals(85, withMax.suggestedRequestQuantity())
+
+        val alreadyAtOrAboveMax = InventoryItem(currentStock = 120, reorderLevel = 20, maxQuantity = 100)
+        assertEquals(0, alreadyAtOrAboveMax.suggestedRequestQuantity())
+
+        val withoutMax = InventoryItem(currentStock = 5, reorderLevel = 20, maxQuantity = 0)
+        assertEquals(15, withoutMax.suggestedRequestQuantity())
+
+        val departments = listOf(
+            SupplyDepartment(id = "store2", name = "Store 2", normalizedKey = "store2", responsiblePerson = "Ahmed"),
+        )
+        val csv = CsvHelper.lowStockRequestCsv(
+            items = listOf(
+                InventoryItem(
+                    id = "CS-010", itemCode = "CS-010", name = "Syringe 5ml", category = "Consumables",
+                    unitOfMeasure = "Pieces", currentStock = 15, reorderLevel = 20, maxQuantity = 100,
+                    supplyDepartmentId = "store2", supplyDepartmentName = "Store 2",
+                ),
+            ),
+            departments = departments,
+        )
+        val rows = CsvHelper.parseRows(csv)
+        assertEquals(2, rows.size)
+        assertEquals("100", rows[1][11]) // maxQuantity
+        assertEquals("85", rows[1][12])  // suggestedRequestQty = 100 - 15
+    }
+
+    @Test
+    fun parseInventoryHandlesOptionalMaxQuantityAndRejectsBelowReorderLevel() {
+        val csv = """
+            itemCode,name,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,supplyDepartment
+            CS-001,Item With Max,Consumables,Pieces,10,20,100,Store 2
+            CS-002,Item Blank Max,Consumables,Pieces,10,20,,Store 2
+            CS-003,Item Bad Max,Consumables,Pieces,10,50,20,Store 2
+        """.trimIndent()
+
+        val preview = CsvHelper.parseInventory(csv, "max_qty.csv")
+        assertNull(preview.fatal)
+        assertEquals(2, preview.valid.size)
+        assertEquals(100, preview.valid[0].maxQuantity)
+        assertEquals(0, preview.valid[1].maxQuantity)
+        assertEquals(1, preview.errors.size)
+        assertTrue(preview.errors[0].message.contains("maxQuantity"))
     }
 
     @Test
@@ -145,11 +194,15 @@ class CsvHelperSupplyTest {
         assertEquals(3, supplierPreview.valid.size)
         assertEquals(2, supplierPreview.departments.size)
         assertEquals(0, supplierPreview.errors.size)
+        assertEquals(400, supplierPreview.valid[0].maxQuantity)
+        assertEquals(0, supplierPreview.valid[2].maxQuantity)
 
         val fullPreview = CsvHelper.parseInventory(CsvHelper.template(), CsvHelper.TEMPLATE_FILE_NAME)
         assertNull(fullPreview.fatal)
         assertEquals(3, fullPreview.valid.size)
         assertEquals(2, fullPreview.departments.size)
         assertEquals(0, fullPreview.errors.size)
+        assertEquals(400, fullPreview.valid[0].maxQuantity)
+        assertEquals(0, fullPreview.valid[2].maxQuantity)
     }
 }

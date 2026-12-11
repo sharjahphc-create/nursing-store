@@ -192,6 +192,28 @@ class InventoryViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    // ---- Fast-moving analytics --------------------------------------------------
+    private val _usageWindow = MutableStateFlow(UsageWindow.THIRTY_DAYS)
+    val usageWindow: StateFlow<UsageWindow> = _usageWindow.asStateFlow()
+
+    val fastMovingItems: StateFlow<List<FastMovingItemStat>> = combine(
+        items,
+        transactions,
+        usageWindow,
+        supplyDepartments,
+    ) { itemList, txList, window, depts ->
+        FastMovingAnalytics.compute(
+            items = itemList,
+            transactions = txList,
+            window = window,
+            departments = depts,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setUsageWindow(window: UsageWindow) {
+        _usageWindow.value = window
+    }
+
     // ---- Scan routing / sheets ---------------------------------------------------
     val sheet = MutableStateFlow<SheetRequest?>(null)
     val unknownCode = MutableStateFlow<String?>(null)
@@ -1019,6 +1041,34 @@ class InventoryViewModel(
                     filterDepartmentId = filterDepartmentId,
                 )
                 onReady(csv, CsvHelper.lowStockFileName(storeLabel))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                eventChannel.send("Export failed: ${e.message}")
+            }
+        }
+    }
+
+    fun prepareFastMovingExport(
+        window: UsageWindow,
+        onReady: (csvText: String, fileName: String) -> Unit,
+    ) {
+        val clinicId = _selectedClinicId.value ?: return
+        viewModelScope.launch {
+            try {
+                val allTx = repo.allTransactions(clinicId)
+                val stats = FastMovingAnalytics.compute(
+                    items = _items.value,
+                    transactions = allTx,
+                    window = window,
+                    departments = _supplyDepartments.value,
+                )
+                if (stats.isEmpty()) {
+                    eventChannel.send("No Stock OUT movements in the last ${window.label}.")
+                    return@launch
+                }
+                val csv = CsvHelper.fastMovingCsv(stats, window.days)
+                onReady(csv, CsvHelper.fastMovingFileName(window.days))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

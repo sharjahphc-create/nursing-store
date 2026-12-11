@@ -803,24 +803,33 @@ test("Supply departments support blank phone/email, normalized IDs, safe store l
     })
   );
 
-  // Staff can link an existing item to Store 2 without changing stock, paired with an ITEM_UPDATED audit log.
+  // Staff can link an existing item to Store 2 and set optional maxQuantity without changing stock, paired with an ITEM_UPDATED audit log.
   const t1 = new Date(Date.now() - 1000);
   const linkBatch = dbNurse.batch();
   linkBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001"), {
     supplyDepartmentId: "store2",
     supplyDepartmentName: "Store 2",
+    maxQuantity: 100,
     lastUpdated: t1,
   });
   linkBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("link_store_1"), {
     operationId: "link_store_1", operation: "ITEM_UPDATED", itemId: "CS-IV-001", "batchIds": [],
     itemCode: "CS-IV-001", itemName: "20G IV Cannula", batchMovements: [],
     itemStockBefore: 10, itemStockAfter: 10, quantityChanged: 0,
-    oldValues: { supplyDepartmentName: "" }, newValues: { supplyDepartmentName: "Store 2" },
+    oldValues: { supplyDepartmentName: "", maxQuantity: 0 }, newValues: { supplyDepartmentName: "Store 2", maxQuantity: 100 },
     actorFirebaseUid: NURSE_A, staffName: "Nurse", staffUserId: "", staffRole: "",
     reason: "Supply store updated via CSV import", clinicId: CLINIC_A,
     memberUids: [ADMIN_A, NURSE_A], timestamp: t1,
   });
   await assertSucceeds(linkBatch.commit());
+
+  // Negative maxQuantity must be rejected by rules.
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001").update({
+      maxQuantity: -1,
+      lastUpdated: t1,
+    })
+  );
 
   // Outsider cannot read supply_departments; Staff cannot delete; Admin can delete.
   await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2").get());

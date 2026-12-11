@@ -34,13 +34,15 @@ data class ImportPreview(
 
 object CsvHelper {
     const val INVENTORY_HEADER =
-        "itemCode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,batchNumber,expiryDate,discontinued,supplyDepartment"
+        "itemCode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,batchNumber,expiryDate,discontinued,supplyDepartment"
     const val SUPPLIER_TEMPLATE_HEADER =
-        "itemCode,name,supplyDepartment,responsiblePerson,contactNumber,email"
+        "itemCode,name,supplyDepartment,responsiblePerson,contactNumber,email,maxQuantity"
     private const val LOW_STOCK_HEADER =
-        "supplyDepartment,responsiblePerson,contactNumber,email,itemCode,barcode,itemName,category,unitOfMeasure,currentStock,reorderLevel,shortageQty"
+        "supplyDepartment,responsiblePerson,contactNumber,email,itemCode,barcode,itemName,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,suggestedRequestQty"
     private const val TRANSACTION_HEADER =
         "timestamp,type,itemCode,itemName,quantity,staffName,wardOrSupplier,notes"
+    private const val FAST_MOVING_HEADER =
+        "rank,itemCode,itemName,category,unitOfMeasure,periodDays,totalUsed,requests,avgPerDay,currentStock,estDaysLeft,reorderLevel,maxQuantity,topDestination,supplyDepartment"
     private const val BOM = "\uFEFF" // lets Excel detect UTF-8
 
     const val UNASSIGNED_STORE_FILTER = "__unassigned__"
@@ -70,6 +72,7 @@ object CsvHelper {
     const val TEMPLATE_FILE_NAME = "nursing_inventory_template.csv"
     const val SUPPLIER_TEMPLATE_FILE_NAME = "nursing_supplier_list_template.csv"
     fun auditFileName() = "nursing_inventory_audit_${stamp()}.csv"
+    fun fastMovingFileName(windowDays: Int) = "nursing_fast_moving_${windowDays}d_${stamp()}.csv"
     fun lowStockFileName(storeLabel: String = ""): String {
         val slug = storeLabel.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32)
         return if (slug.isEmpty()) {
@@ -114,10 +117,11 @@ object CsvHelper {
         items.sortedBy { it.name.lowercase() }.forEach { item ->
             val storeName = resolveDepartment(item, departments)?.name?.ifBlank { item.supplyDepartmentName }
                 ?: item.supplyDepartmentName
+            val maxQtyCell = if (item.maxQuantity > 0) item.maxQuantity else ""
             append(
                 line(
                     item.itemCode, item.barcode, item.name, item.category, item.unitOfMeasure,
-                    item.currentStock, item.reorderLevel, item.batchNumber, item.expiryDate,
+                    item.currentStock, item.reorderLevel, maxQtyCell, item.batchNumber, item.expiryDate,
                     item.discontinued, storeName,
                 )
             ).append("\r\n")
@@ -159,7 +163,8 @@ object CsvHelper {
         return buildString {
             append(BOM).append(LOW_STOCK_HEADER).append("\r\n")
             rows.forEach { (storeName, dept, item) ->
-                val shortage = (item.reorderLevel - item.currentStock).coerceAtLeast(0)
+                val maxQtyCell = if (item.maxQuantity > 0) item.maxQuantity else ""
+                val requestedQty = item.suggestedRequestQuantity()
                 append(
                     line(
                         storeName.ifBlank { "Unassigned" },
@@ -173,7 +178,8 @@ object CsvHelper {
                         item.unitOfMeasure,
                         item.currentStock,
                         item.reorderLevel,
-                        shortage,
+                        maxQtyCell,
+                        requestedQty,
                     )
                 ).append("\r\n")
             }
@@ -193,6 +199,33 @@ object CsvHelper {
                     )
                 ).append("\r\n")
             }
+        }
+    }
+
+    fun fastMovingCsv(stats: List<FastMovingItemStat>, windowDays: Int): String = buildString {
+        append(BOM).append(FAST_MOVING_HEADER).append("\r\n")
+        stats.forEach { stat ->
+            val maxQtyCell = if (stat.maxQuantity > 0) stat.maxQuantity else ""
+            val estDaysCell = stat.estimatedDaysLeft?.toString().orEmpty()
+            append(
+                line(
+                    stat.rank,
+                    stat.itemCode,
+                    stat.itemName,
+                    stat.category,
+                    stat.unitOfMeasure,
+                    windowDays,
+                    stat.totalUsed,
+                    stat.requestCount,
+                    stat.formattedDailyRate,
+                    stat.currentStock,
+                    estDaysCell,
+                    stat.reorderLevel,
+                    maxQtyCell,
+                    stat.topDestination,
+                    stat.supplyDepartmentName,
+                )
+            ).append("\r\n")
         }
     }
 
@@ -227,16 +260,16 @@ object CsvHelper {
 
     fun template(): String = buildString {
         append(BOM).append(INVENTORY_HEADER).append("\r\n")
-        append("CS-IV-001,8901234500012,20G IV Cannula,Consumables,Pieces,240,100,CN2406A,2028-02-29,false,Store 2\r\n")
-        append("CS-PPE-002,8901234500029,\"Nitrile Gloves, Medium\",PPE,Boxes,18,20,GL-8841,2028-10-31,false,Store 2\r\n")
-        append("CS-EQP-005,8901234500050,Digital Thermometer,Equipment,Pieces,6,2,,,false,Equipment Store\r\n")
+        append("CS-IV-001,8901234500012,20G IV Cannula,Consumables,Pieces,240,100,400,CN2406A,2028-02-29,false,Store 2\r\n")
+        append("CS-PPE-002,8901234500029,\"Nitrile Gloves, Medium\",PPE,Boxes,18,20,80,GL-8841,2028-10-31,false,Store 2\r\n")
+        append("CS-EQP-005,8901234500050,Digital Thermometer,Equipment,Pieces,6,2,,,,false,Equipment Store\r\n")
     }
 
     fun supplierTemplate(): String = buildString {
         append(BOM).append(SUPPLIER_TEMPLATE_HEADER).append("\r\n")
-        append("CS-IV-001,20G IV Cannula,Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org\r\n")
-        append("CS-PPE-002,\"Nitrile Gloves, Medium\",Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org\r\n")
-        append("CS-IVF-003,0.9% Sodium Chloride 500 ml,Store 1,Sara Hassan,,\r\n")
+        append("CS-IV-001,20G IV Cannula,Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org,400\r\n")
+        append("CS-PPE-002,\"Nitrile Gloves, Medium\",Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org,80\r\n")
+        append("CS-IVF-003,0.9% Sodium Chloride 500 ml,Store 1,Sara Hassan,,,\r\n")
     }
 
     // ---- Reading -------------------------------------------------------------
@@ -328,6 +361,7 @@ object CsvHelper {
         val unitIdx = colIndex("unitofmeasure", "unit", "uom", "units", "measure")
         val stockIdx = colIndex("currentstock", "stock", "qty", "quantity", "onhand", "balance", "count")
         val reorderIdx = colIndex("reorderlevel", "reorder", "minstock", "minimumstock", "minlevel")
+        val maxQuantityIdx = colIndex("maxquantity", "maxqty", "maxstock", "maximumquantity", "maximumstock", "maximum", "parlevel", "par")
         val batchIdx = colIndex("batchnumber", "batch", "batchno", "lot", "lotnumber", "lotno")
         val expiryIdx = colIndex("expirydate", "expiry", "exp", "expdate", "expiration", "expirationdate", "validuntil")
         val discontinuedIdx = colIndex("discontinued", "inactive", "archived")
@@ -395,6 +429,9 @@ object CsvHelper {
             val reorderRaw = cell(r, reorderIdx)
             val reorder = parseWholeNumber(reorderRaw)
 
+            val maxQtyRaw = cell(r, maxQuantityIdx)
+            val maxQty = parseWholeNumber(maxQtyRaw)
+
             val expiryRaw = cell(r, expiryIdx)
             val expiryParsed = parseExpiryDate(expiryRaw, preferDayFirst)
             val discontinuedRaw = cell(r, discontinuedIdx).lowercase()
@@ -410,6 +447,10 @@ object CsvHelper {
                     "currentStock '$stockRaw' must be a whole number (0 or more)"
                 reorder == null || reorder < 0 || reorder > MAX_STOCK ->
                     "reorderLevel '$reorderRaw' must be a whole number (0 or more)"
+                maxQty == null || maxQty < 0 || maxQty > MAX_STOCK ->
+                    "maxQuantity '$maxQtyRaw' must be a whole number (0 or more)"
+                maxQty > 0 && reorderIdx != null && maxQty < reorder ->
+                    "maxQuantity ($maxQty) cannot be lower than reorderLevel ($reorder)"
                 !expiryParsed.valid ->
                     "expiryDate '$expiryRaw' could not be recognized as a valid date"
                 docId !in valid && barcodeKey.isNotEmpty() && barcodeKey in firstSeenBarcode ->
@@ -477,6 +518,7 @@ object CsvHelper {
                         unitOfMeasure = cell(r, unitIdx).ifEmpty { "Pieces" }.take(40),
                         currentStock = stock!!,
                         reorderLevel = reorder!!,
+                        maxQuantity = maxQty!!,
                         batchNumber = cell(r, batchIdx).take(80),
                         expiryDate = expiryParsed.isoDate.take(20),
                         supplyDepartmentId = deptId,

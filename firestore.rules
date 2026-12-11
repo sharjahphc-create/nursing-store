@@ -126,7 +126,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
-          'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
+          'category', 'unitOfMeasure', 'currentStock', 'reorderLevel', 'maxQuantity',
           'batchNumber', 'mfgDate', 'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
           'discontinued', 'batchRevision', 'lastStockOperationId',
           'clinicId', 'memberUids', 'lastUpdated'
@@ -141,6 +141,7 @@ service cloud.firestore {
         && data.unitOfMeasure is string && data.unitOfMeasure.size() >= 1 && data.unitOfMeasure.size() <= 40
         && data.currentStock is int && data.currentStock >= 0 && data.currentStock <= 10000000
         && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 10000000
+        && (!('maxQuantity' in data) || (data.maxQuantity is int && data.maxQuantity >= 0 && data.maxQuantity <= 10000000))
         && data.batchNumber is string && data.batchNumber.size() <= 80
         && (!('mfgDate' in data) || (data.mfgDate is string && data.mfgDate.size() <= 20))
         && data.expiryDate is string && data.expiryDate.size() <= 20
@@ -554,7 +555,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'barcode', 'name', 'brand', 'description', 'packageSize',
                 'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
-                'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
+                'lastStockOperationId', 'reorderLevel', 'maxQuantity', 'batchNumber', 'mfgDate',
                 'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
                 'memberUids', 'lastUpdated'
               ])
@@ -564,7 +565,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
                 'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
-                'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
+                'lastStockOperationId', 'reorderLevel', 'maxQuantity', 'batchNumber', 'mfgDate',
                 'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
                 'discontinued', 'memberUids', 'lastUpdated'
               ])
