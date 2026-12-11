@@ -1646,6 +1646,11 @@ class FirestoreRepository(
                     )
                     t.set(legacyCarryoverRef, legacy.toCreateMap(clinicId, members, logRef.id))
                     liveBatches += legacy
+                    batchMovements += mapOf(
+                        "batchId" to legacy.id, "batchNumber" to legacy.batchNumber,
+                        "quantityBefore" to 0, "quantityAfter" to current,
+                        "quantityChanged" to current, "changeType" to "LEGACY_CARRYOVER",
+                    )
                 }
 
                 if (subtractsStock) {
