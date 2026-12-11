@@ -109,7 +109,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
 
         Panel("Import") {
             Text(
-                "Choose a CSV with Central Store itemCode and optional product barcode or discontinued status. Blank currentStock cells default to 0, and Excel expiry dates (e.g. 20-12-2028, 2028-20-12, Dec 2028) are automatically arranged to YYYY-MM-DD.",
+                "Choose a CSV with Central Store itemCode and optional product barcode or discontinued status. Blank currentStock cells default to 0, and Excel expiry dates are normalized to YYYY-MM-DD. Import adds new item codes only; it will not overwrite existing stock or batches.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
