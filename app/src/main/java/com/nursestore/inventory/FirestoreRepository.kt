@@ -45,6 +45,7 @@ class FirestoreRepository(
     private fun itemsRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_items")
     private fun batchesRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_batches")
     private fun txRef(clinicId: String) = clinicDoc(clinicId).collection("stock_transactions")
+    private fun auditRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_audit_logs")
     private fun usersRef(clinicId: String) = clinicDoc(clinicId).collection("store_users")
     private fun membersRef(clinicId: String) = clinicDoc(clinicId).collection("members")
 
@@ -1128,6 +1129,7 @@ class FirestoreRepository(
         val newBatchDocRef = batchesRef(clinicId).document()
         val legacyCarryoverRef = batchesRef(clinicId).document()
         val logRef = txRef(clinicId).document()
+        val auditLogRef = auditRef(clinicId).document(logRef.id)
 
         db.runTransaction { t ->
             val snap = t.get(itemDoc)
@@ -1146,6 +1148,7 @@ class FirestoreRepository(
 
             val currentStock = (snap.getLong("currentStock") ?: 0L).toInt()
             val itemCode = (snap.getString("itemCode") ?: "ITEM").take(128)
+            val batchMovements = mutableListOf<Map<String, Any>>()
             val existingBarcode = (snap.getString("barcode") ?: "").trim()
 
             // Convert legacy single-batch stock into a tracked InventoryBatch before adding a second batch
@@ -1164,6 +1167,7 @@ class FirestoreRepository(
                 )
                 t.set(legacyCarryoverRef, legacyBatch.toCreateMap(clinicId, members))
                 workingBatches += legacyBatch
+                batchMovements += mapOf("batchId" to legacyBatch.id, "batchNumber" to legacyBatch.batchNumber, "quantityBefore" to 0, "quantityAfter" to currentStock, "quantityChanged" to currentStock, "changeType" to "LEGACY_CARRYOVER")
             } else {
                 existingBatches.forEach { b ->
                     val bSnap = existingBatchSnaps[b.id]
@@ -1175,7 +1179,9 @@ class FirestoreRepository(
             }
 
             if (matchingExisting != null && existingBatchSnaps[matchingExisting.id]?.exists() == true) {
-                val updatedQty = (workingBatches.first { it.id == matchingExisting.id }.quantity + quantity).coerceIn(0, 10_000_000)
+                val previousQty = workingBatches.first { it.id == matchingExisting.id }.quantity
+                val updatedQty = (previousQty + quantity).coerceIn(0, 10_000_000)
+                batchMovements += mapOf("batchId" to matchingExisting.id, "batchNumber" to cleanBatchNo, "quantityBefore" to previousQty, "quantityAfter" to updatedQty, "quantityChanged" to quantity, "changeType" to "IN")
                 val targetRef = batchesRef(clinicId).document(matchingExisting.id)
                 t.update(
                     targetRef,
@@ -1214,6 +1220,7 @@ class FirestoreRepository(
                 )
                 t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
                 workingBatches += created
+                batchMovements += mapOf("batchId" to created.id, "batchNumber" to cleanBatchNo, "quantityBefore" to 0, "quantityAfter" to created.quantity, "quantityChanged" to created.quantity, "changeType" to "BATCH_CREATED_IN")
             }
 
             val totalStock = workingBatches.sumOf { it.quantity }.coerceIn(0, 10_000_000)
@@ -1257,6 +1264,30 @@ class FirestoreRepository(
                     "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
                     "notes" to batchAudit,
+                ),
+            )
+            t.set(
+                auditLogRef,
+                mapOf(
+                    "operationId" to logRef.id,
+                    "operation" to "STOCK_IN",
+                    "itemId" to itemId,
+                    "itemCode" to itemCode,
+                    "itemName" to (snap.getString("name") ?: "").take(200),
+                    "batchMovements" to batchMovements,
+                    "itemStockBefore" to currentStock,
+                    "itemStockAfter" to totalStock,
+                    "quantityChanged" to (totalStock - currentStock),
+                    "oldValues" to emptyMap<String, Any>(),
+                    "newValues" to mapOf("barcodeLinked" to (existingBarcode.isBlank() && optionalBarcodeToLink.isNotBlank())),
+                    "actorFirebaseUid" to uid,
+                    "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128),
+                    "staffRole" to staffRole.trim().take(20),
+                    "reason" to batchAudit,
+                    "clinicId" to clinicId,
+                    "memberUids" to members,
+                    "timestamp" to FieldValue.serverTimestamp(),
                 ),
             )
             totalStock
@@ -1317,6 +1348,7 @@ class FirestoreRepository(
         val newBatchDocRef = batchesRef(clinicId).document()
         val legacyCarryoverRef = batchesRef(clinicId).document()
         val logRef = txRef(clinicId).document()
+        val auditLogRef = auditRef(clinicId).document(logRef.id)
         val todayStr = LocalDate.now().toString()
 
         db.runTransaction { t ->
@@ -1343,6 +1375,7 @@ class FirestoreRepository(
                 throw InventoryException("Insufficient stock. Only $current on hand.")
             }
 
+            val batchMovements = mutableListOf<Map<String, Any>>()
             val liveBatches = trackedBatches.mapNotNull { b ->
                 val bSnap = batchSnaps[b.id]
                 if (bSnap != null && bSnap.exists()) {
@@ -1393,6 +1426,7 @@ class FirestoreRepository(
                         if (remainingToDeduct <= 0) break
                         val take = minOf(remainingToDeduct, batch.quantity)
                         val newBatchQty = batch.quantity - take
+                        batchMovements += mapOf("batchId" to batch.id, "batchNumber" to batch.batchNumber, "quantityBefore" to batch.quantity, "quantityAfter" to newBatchQty, "quantityChanged" to -take, "changeType" to type)
                         t.update(
                             batchesRef(clinicId).document(batch.id),
                             mapOf(
@@ -1423,6 +1457,7 @@ class FirestoreRepository(
                     }
                     if (matchingBatch != null) {
                         val newBatchQty = matchingBatch.quantity + quantity
+                        batchMovements += mapOf("batchId" to matchingBatch.id, "batchNumber" to matchingBatch.batchNumber, "quantityBefore" to matchingBatch.quantity, "quantityAfter" to newBatchQty, "quantityChanged" to quantity, "changeType" to "IN")
                         t.update(
                             batchesRef(clinicId).document(matchingBatch.id),
                             mapOf(
@@ -1448,6 +1483,7 @@ class FirestoreRepository(
                         )
                         t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
                         liveBatches += created
+                        batchMovements += mapOf("batchId" to created.id, "batchNumber" to created.batchNumber, "quantityBefore" to 0, "quantityAfter" to created.quantity, "quantityChanged" to created.quantity, "changeType" to "BATCH_CREATED_IN")
                     }
                 }
 
@@ -1501,6 +1537,34 @@ class FirestoreRepository(
                     "timestamp" to FieldValue.serverTimestamp(),
                     "notes" to finalNotes,
                 )
+            )
+            t.set(
+                auditLogRef,
+                mapOf(
+                    "operationId" to logRef.id,
+                    "operation" to when (type) {
+                        TxType.IN -> "STOCK_IN"
+                        TxType.OUT -> "STOCK_OUT"
+                        else -> "DISPOSAL"
+                    },
+                    "itemId" to itemId,
+                    "itemCode" to itemCode,
+                    "itemName" to (snap.getString("name") ?: "").take(200),
+                    "batchMovements" to batchMovements,
+                    "itemStockBefore" to current,
+                    "itemStockAfter" to updatedStock,
+                    "quantityChanged" to (updatedStock - current),
+                    "oldValues" to emptyMap<String, Any>(),
+                    "newValues" to emptyMap<String, Any>(),
+                    "actorFirebaseUid" to uid,
+                    "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128),
+                    "staffRole" to staffRole.trim().take(20),
+                    "reason" to finalNotes,
+                    "clinicId" to clinicId,
+                    "memberUids" to members,
+                    "timestamp" to FieldValue.serverTimestamp(),
+                ),
             )
             updatedStock
         }.await()
