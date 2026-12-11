@@ -92,10 +92,17 @@ object CsvHelper {
             list.sortedByDescending { it.timestamp?.toDate()?.time ?: 0L }.forEach { audit ->
                 val ts = audit.timestamp?.toDate()?.toInstant()?.atZone(ZoneId.systemDefault())?.format(fmt) ?: ""
                 val batches = audit.batchMovements.joinToString("; ") { movement ->
-                    val name = movement["batchNumber"]?.toString().orEmpty().ifBlank { movement["batchId"]?.toString().orEmpty() }
+                    val name = movement["batchNumberAfter"]?.toString().orEmpty()
+                        .ifBlank { movement["batchNumber"]?.toString().orEmpty() }
+                        .ifBlank { movement["batchId"]?.toString().orEmpty() }
                     val before = movement["quantityBefore"]?.toString().orEmpty()
                     val after = movement["quantityAfter"]?.toString().orEmpty()
-                    "$name ($before -> $after)"
+                    val expiryBefore = movement["expiryDateBefore"]?.toString().orEmpty()
+                    val expiryAfter = movement["expiryDateAfter"]?.toString().orEmpty()
+                    val expiry = if (expiryBefore != expiryAfter && (expiryBefore.isNotBlank() || expiryAfter.isNotBlank())) {
+                        " expiry $expiryBefore->$expiryAfter"
+                    } else ""
+                    "$name ($before -> $after)$expiry"
                 }
                 append(line(
                     ts, audit.operation, audit.itemCode, audit.itemName,
