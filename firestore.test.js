@@ -689,6 +689,11 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
   await assertFails(batchRef.delete());
   await assertFails(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete());
 
+  // The explicit clinic teardown state permits the cleanup path to remove old records.
+  await assertSucceeds(clinic.update({ deleting: true, updatedAt: new Date(Date.now() - 500) }));
+  await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete());
+  await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("out_op_1").delete());
+
   // Outsiders cannot read the clinic's batch or audit records.
   await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").get());
   await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("out_op_1").get());
