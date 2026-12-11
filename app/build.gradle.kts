@@ -1,4 +1,6 @@
 // App-level build file
+import java.io.File
+import java.security.KeyStore
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,8 +20,75 @@ android {
         versionName = "1.0.0"
     }
 
-    // Release signing is read from environment variables (set by CI, see build.yml).
-    val keystorePath: String? = System.getenv("KEYSTORE_PATH")
+    // Release signing: supports CI/Play bundler env vars, Gradle properties, or root release.keystore.
+    fun readConfigValue(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key ->
+            System.getenv(key)?.takeIf { it.isNotBlank() }
+                ?: (project.findProperty(key) as? String)?.takeIf { it.isNotBlank() }
+        }
+
+    val keystorePath: String? = readConfigValue(
+        "KEYSTORE_PATH",
+        "KEYSTORE_FILE",
+        "RELEASE_KEYSTORE_PATH",
+        "RELEASE_STORE_FILE",
+        "STORE_FILE",
+        "ANDROID_KEYSTORE_PATH",
+        "ANDROID_KEYSTORE_FILE",
+        "SIGNING_STORE_FILE",
+        "UPLOAD_KEYSTORE_PATH",
+    ) ?: listOf("release.keystore", "upload.keystore")
+        .map { rootProject.file(it) }
+        .firstOrNull { it.exists() }
+        ?.absolutePath
+
+    val releaseStoreFile = keystorePath?.let { path ->
+        val raw = File(path)
+        when {
+            raw.isAbsolute -> raw
+            rootProject.file(path).exists() -> rootProject.file(path)
+            else -> file(path)
+        }
+    }
+
+    val releaseStorePassword = readConfigValue(
+        "KEYSTORE_PASSWORD",
+        "STORE_PASSWORD",
+        "RELEASE_STORE_PASSWORD",
+        "RELEASE_KEYSTORE_PASSWORD",
+        "KEYSTORE_STORE_PASSWORD",
+        "KEYSTORE_PASS",
+        "ANDROID_KEYSTORE_PASSWORD",
+        "SIGNING_STORE_PASSWORD",
+        "UPLOAD_KEYSTORE_PASSWORD",
+    ) ?: "android"
+
+    val releaseKeyAlias = readConfigValue(
+        "KEY_ALIAS",
+        "KEYSTORE_ALIAS",
+        "KEYSTORE_KEY_ALIAS",
+        "RELEASE_KEY_ALIAS",
+        "ANDROID_KEY_ALIAS",
+        "SIGNING_KEY_ALIAS",
+        "UPLOAD_KEY_ALIAS",
+        "ALIAS",
+    ) ?: releaseStoreFile?.takeIf { it.isFile }?.let { ksFile ->
+        runCatching {
+            val ks = KeyStore.getInstance(ksFile, releaseStorePassword.toCharArray())
+            ks.aliases().toList().firstOrNull { ks.isKeyEntry(it) }
+        }.getOrNull()
+    } ?: "release"
+
+    val releaseKeyPassword = readConfigValue(
+        "KEY_PASSWORD",
+        "KEYSTORE_KEY_PASSWORD",
+        "RELEASE_KEY_PASSWORD",
+        "ANDROID_KEY_PASSWORD",
+        "SIGNING_KEY_PASSWORD",
+        "UPLOAD_KEY_PASSWORD",
+        "KEY_PASS",
+    ) ?: releaseStorePassword
+
     signingConfigs {
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
@@ -27,12 +96,12 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
-        if (keystorePath != null) {
-            create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+        create("release") {
+            if (releaseStoreFile != null) {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -45,7 +114,7 @@ android {
             // Turn on after testing on a device; Firestore model classes then need keep rules.
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = if (releaseStoreFile != null) signingConfigs.getByName("release") else null
         }
     }
 
@@ -96,7 +165,7 @@ dependencies {
     // 16 KB aligned graphics-path for Compose
     implementation("androidx.graphics:graphics-path:1.0.1")
 
-    // CameraX (1.4.2+ for 16 KB alignment) + unbundled Google Play Services ML Kit barcode scanning
+    // CameraX (1.4.2+ for 16 KB alignment) + unbundled Google Play Services ML Kit barcode & OCR
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraX")
     implementation("androidx.camera:camera-camera2:$cameraX")
@@ -104,7 +173,12 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraX")
     implementation("com.google.guava:guava:32.1.3-android")
     implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
 
     // Runtime permission helper
     implementation("com.google.accompanist:accompanist-permissions:0.36.0")
+
+    // Unit testing
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

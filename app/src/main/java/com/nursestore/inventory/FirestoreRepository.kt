@@ -9,7 +9,6 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -44,6 +43,7 @@ class FirestoreRepository(
 
     private fun clinicDoc(clinicId: String) = clinicsRef.document(clinicId)
     private fun itemsRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_items")
+    private fun batchesRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_batches")
     private fun txRef(clinicId: String) = clinicDoc(clinicId).collection("stock_transactions")
     private fun usersRef(clinicId: String) = clinicDoc(clinicId).collection("store_users")
     private fun membersRef(clinicId: String) = clinicDoc(clinicId).collection("members")
@@ -55,9 +55,9 @@ class FirestoreRepository(
         val uid = requireUserId()
         val snap = clinicDoc(clinicId).get().await()
         val members = (snap.get("memberUids") as? List<*>)
-            ?.mapNotNull { it as? String }
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
             .orEmpty()
-        return if (uid in members) members else (members + uid).distinct()
+        return (listOf(uid) + members).distinct().take(50)
     }
 
     // ---- Clinic Discovery & Lifecycle ----------------------------------------
@@ -358,17 +358,18 @@ class FirestoreRepository(
         runCatching {
             val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
 
             val staleRefs = buildList {
-                (userDocs + itemDocs + txDocs).forEach { doc ->
+                (userDocs + itemDocs + batchDocs + txDocs).forEach { doc ->
                     val current = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
                     if (current != targetSet) add(doc.reference)
                 }
             }
-            staleRefs.chunked(400).forEach { chunk ->
+            staleRefs.chunked(8).forEach { chunk ->
                 val batch = db.batch()
-                chunk.forEach { ref -> batch.update(ref, "memberUids", memberUids) }
+                chunk.forEach { ref -> batch.update(ref, "memberUids", memberUids.distinct().take(50)) }
                 batch.commit().await()
             }
         }
@@ -392,6 +393,7 @@ class FirestoreRepository(
 
             val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
 
             val inviteRefs = userDocs
@@ -417,6 +419,7 @@ class FirestoreRepository(
 
             val preCleanupRefs = buildList {
                 addAll(itemDocs.map { it.reference })
+                addAll(batchDocs.map { it.reference })
                 addAll(txDocs.map { it.reference })
                 addAll(inviteRefs)
                 addAll(userDocs.map { it.reference })
@@ -424,7 +427,7 @@ class FirestoreRepository(
                 addAll(otherMemberRefs)
             }
 
-            preCleanupRefs.chunked(400).forEach { chunk ->
+            preCleanupRefs.chunked(8).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { ref -> batch.delete(ref) }
                 batch.commit().await()
@@ -494,6 +497,32 @@ class FirestoreRepository(
                 if (fs == null && error is CancellationException) throw error
                 if (auth.currentUser != null) {
                     handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/inventory_items")
+                }
+                throw (fs ?: error)
+            }
+    }
+
+    fun observeBatches(clinicId: String): Flow<List<InventoryBatch>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
+        return batchesRef(clinicId)
+            .whereArrayContains("memberUids", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(InventoryBatch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(
+                        compareBy<InventoryBatch>(
+                            { it.effectiveExpiryDate.ifBlank { "9999-12-31" } },
+                            { it.dateReceived.ifBlank { "9999-12-31" } },
+                            { it.batchNumber.lowercase() },
+                        )
+                    )
+            }
+            .catch { error ->
+                val fs = unwrapFirestoreError(error)
+                if (fs == null && error is CancellationException) throw error
+                if (auth.currentUser != null) {
+                    handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/inventory_batches")
                 }
                 throw (fs ?: error)
             }
@@ -897,30 +926,100 @@ class FirestoreRepository(
 
     // ---- Writes: items (Clinic-Scoped) ---------------------------------------
 
-    suspend fun createItem(clinicId: String, item: InventoryItem): Result<Unit> =
+    suspend fun createItem(
+        clinicId: String,
+        item: InventoryItem,
+        bestBeforeDate: String = "",
+        dateReceived: String = LocalDate.now().toString(),
+    ): Result<Unit> =
         guarded(OperationType.CREATE, "clinics/$clinicId/inventory_items/${docIdFor(item.itemCode)}") {
             val members = clinicMembers(clinicId)
-            val ref = itemsRef(clinicId).document(docIdFor(item.itemCode))
+            val itemId = docIdFor(item.itemCode)
+            val ref = itemsRef(clinicId).document(itemId)
+            val effectiveExpiry = item.expiryDate.ifBlank { bestBeforeDate }.trim().take(20)
+            val normalizedItem = item.copy(expiryDate = effectiveExpiry)
+            val shouldCreateInitialBatch = normalizedItem.currentStock > 0 ||
+                normalizedItem.batchNumber.isNotBlank() ||
+                normalizedItem.expiryDate.isNotBlank() ||
+                normalizedItem.mfgDate.isNotBlank() ||
+                bestBeforeDate.isNotBlank()
+            val batchRef = batchesRef(clinicId).document()
+
             db.runTransaction { t ->
                 if (t.get(ref).exists()) {
                     throw InventoryException("An item with code ${item.itemCode} already exists in this clinic.")
                 }
-                t.set(ref, item.toMap(clinicId, members))
+                t.set(ref, normalizedItem.toMap(clinicId, members))
+                if (shouldCreateInitialBatch) {
+                    val initialBatch = InventoryBatch(
+                        id = batchRef.id,
+                        itemId = itemId,
+                        itemCode = normalizedItem.itemCode,
+                        batchNumber = normalizedItem.batchNumber.trim(),
+                        mfgDate = normalizedItem.mfgDate.trim(),
+                        expiryDate = normalizedItem.expiryDate.trim(),
+                        bestBeforeDate = bestBeforeDate.trim(),
+                        quantity = normalizedItem.currentStock.coerceAtLeast(0),
+                        dateReceived = dateReceived.trim().ifBlank { LocalDate.now().toString() },
+                    )
+                    t.set(batchRef, initialBatch.toCreateMap(clinicId, members))
+                }
                 Unit
             }.await()
         }
 
-    suspend fun updateItem(clinicId: String, item: InventoryItem): Result<Unit> =
+    suspend fun updateItem(
+        clinicId: String,
+        item: InventoryItem,
+        includeDiscontinued: Boolean = false,
+    ): Result<Unit> =
         guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/${item.id}") {
             val members = clinicMembers(clinicId)
-            itemsRef(clinicId).document(item.id).update(
+            val updates = mutableMapOf<String, Any>(
+                "barcode" to item.barcode.trim().take(128),
+                "name" to item.name.trim().ifBlank { "Unnamed item" }.take(200),
+                "brand" to item.brand.trim().take(120),
+                "description" to item.description.trim().take(500),
+                "packageSize" to item.packageSize.trim().take(80),
+                "category" to item.category.trim().ifBlank { "Consumables" }.take(80),
+                "unitOfMeasure" to item.unitOfMeasure.trim().ifBlank { "Pieces" }.take(40),
+                "reorderLevel" to item.reorderLevel.coerceIn(0, 10_000_000),
+                "batchNumber" to item.batchNumber.trim().take(80),
+                "mfgDate" to item.mfgDate.trim().take(20),
+                "expiryDate" to item.expiryDate.trim().take(20),
+                "memberUids" to members,
+                "lastUpdated" to FieldValue.serverTimestamp(),
+            )
+            if (includeDiscontinued) {
+                updates["discontinued"] = item.discontinued
+            }
+            itemsRef(clinicId).document(item.id).update(updates).await()
+            Unit
+        }
+
+    suspend fun updateItemDiscontinued(
+        clinicId: String,
+        itemId: String,
+        discontinued: Boolean,
+    ): Result<Unit> =
+        guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/$itemId") {
+            val members = clinicMembers(clinicId)
+            itemsRef(clinicId).document(itemId).update(
                 mapOf(
-                    "name" to item.name,
-                    "category" to item.category,
-                    "unitOfMeasure" to item.unitOfMeasure,
-                    "reorderLevel" to item.reorderLevel,
-                    "batchNumber" to item.batchNumber,
-                    "expiryDate" to item.expiryDate,
+                    "discontinued" to discontinued,
+                    "memberUids" to members,
+                    "lastUpdated" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Unit
+        }
+
+    suspend fun updateItemBarcode(clinicId: String, itemId: String, barcode: String): Result<Unit> =
+        guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/$itemId") {
+            val members = clinicMembers(clinicId)
+            itemsRef(clinicId).document(itemId).update(
+                mapOf(
+                    "barcode" to barcode.trim().take(128),
                     "memberUids" to members,
                     "lastUpdated" to FieldValue.serverTimestamp(),
                 )
@@ -931,13 +1030,13 @@ class FirestoreRepository(
     suspend fun importItems(clinicId: String, list: List<InventoryItem>): Result<Int> =
         guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items") {
             val members = clinicMembers(clinicId)
-            list.chunked(400).forEach { chunk ->
+            // Keep each batch <= 10 docs so Firestore security rules never exceed the 20 get()/exists() per-batch limit.
+            list.chunked(10).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach {
                     batch.set(
                         itemsRef(clinicId).document(docIdFor(it.itemCode)),
                         it.toMap(clinicId, members),
-                        SetOptions.merge(),
                     )
                 }
                 batch.commit().await()
@@ -949,27 +1048,27 @@ class FirestoreRepository(
         val today = LocalDate.now()
         val samples = listOf(
             InventoryItem(
-                itemCode = "8901234500012", name = "20G IV Cannula", category = "Consumables",
+                itemCode = "CS-IV-001", barcode = "8901234500012", name = "20G IV Cannula", category = "Consumables",
                 unitOfMeasure = "Pieces", currentStock = 240, reorderLevel = 100, batchNumber = "CN2406A",
                 expiryDate = today.plusMonths(14).toString(),
             ),
             InventoryItem(
-                itemCode = "8901234500029", name = "Nitrile Examination Gloves, M", category = "PPE",
+                itemCode = "CS-PPE-002", barcode = "8901234500029", name = "Nitrile Examination Gloves, M", category = "PPE",
                 unitOfMeasure = "Boxes", currentStock = 18, reorderLevel = 20, batchNumber = "GL-8841",
                 expiryDate = today.plusMonths(22).toString(),
             ),
             InventoryItem(
-                itemCode = "8901234500036", name = "0.9% Sodium Chloride 500 ml", category = "IV Fluids",
+                itemCode = "CS-IVF-003", barcode = "8901234500036", name = "0.9% Sodium Chloride 500 ml", category = "IV Fluids",
                 unitOfMeasure = "Bottles", currentStock = 64, reorderLevel = 40, batchNumber = "NS5002",
                 expiryDate = today.plusMonths(9).toString(),
             ),
             InventoryItem(
-                itemCode = "8901234500043", name = "Sterile Gauze Swab 10 x 10 cm", category = "Dressing",
+                itemCode = "CS-DRS-004", barcode = "8901234500043", name = "Sterile Gauze Swab 10 x 10 cm", category = "Dressing",
                 unitOfMeasure = "Packs", currentStock = 35, reorderLevel = 30, batchNumber = "GZ-1207",
                 expiryDate = today.plusDays(20).toString(),
             ),
             InventoryItem(
-                itemCode = "8901234500050", name = "Digital Thermometer", category = "Equipment",
+                itemCode = "CS-EQP-005", barcode = "8901234500050", name = "Digital Thermometer", category = "Equipment",
                 unitOfMeasure = "Pieces", currentStock = 6, reorderLevel = 2,
             ),
         )
@@ -977,6 +1076,182 @@ class FirestoreRepository(
     }
 
     // ---- Writes: stock movement (atomic, Clinic-Scoped) ----------------------
+
+    suspend fun receiveSmartBatch(
+        clinicId: String,
+        itemId: String,
+        quantity: Int,
+        batchNumber: String,
+        mfgDate: String,
+        expiryDate: String,
+        bestBeforeDate: String,
+        dateReceived: String,
+        optionalBarcodeToLink: String = "",
+        staffName: String,
+        staffUserId: String,
+        staffRole: String,
+        supplier: String = "Smart Scan",
+        notes: String = "",
+    ): Result<Int> = guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items/$itemId") {
+        require(quantity > 0) { "Quantity must be greater than zero." }
+        val uid = requireUserId()
+        val members = clinicMembers(clinicId)
+        val itemDoc = itemsRef(clinicId).document(itemId)
+        val existingBatches = batchesRef(clinicId)
+            .whereArrayContains("memberUids", uid)
+            .get()
+            .await()
+            .toObjects(InventoryBatch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .filter { it.itemId == itemId }
+
+        val cleanBatchNo = batchNumber.trim().take(80)
+        val cleanMfg = mfgDate.trim().take(20)
+        val cleanExp = expiryDate.trim().take(20)
+        val cleanBb = bestBeforeDate.trim().take(20)
+        val cleanReceived = dateReceived.trim().ifBlank { LocalDate.now().toString() }.take(20)
+        val effectiveNewExpiry = cleanExp.ifBlank { cleanBb }
+
+        val matchingExisting = existingBatches.firstOrNull { b ->
+            val sameBatch = if (cleanBatchNo.isNotEmpty()) {
+                b.batchNumber.equals(cleanBatchNo, ignoreCase = true)
+            } else {
+                b.batchNumber.isBlank()
+            }
+            sameBatch && b.effectiveExpiryDate == effectiveNewExpiry
+        }
+
+        val newBatchDocRef = batchesRef(clinicId).document()
+        val legacyCarryoverRef = batchesRef(clinicId).document()
+        val logRef = txRef(clinicId).document()
+
+        db.runTransaction { t ->
+            val snap = t.get(itemDoc)
+            if (!snap.exists()) throw InventoryException("This item no longer exists.")
+            if (snap.getBoolean("discontinued") == true) {
+                throw InventoryException("This item is discontinued. Reactivate it in Edit item before receiving a batch.")
+            }
+
+            val existingBatchSnaps = existingBatches.associate { b ->
+                b.id to t.get(batchesRef(clinicId).document(b.id))
+            }
+
+            val currentStock = (snap.getLong("currentStock") ?: 0L).toInt()
+            val itemCode = (snap.getString("itemCode") ?: "ITEM").take(128)
+            val existingBarcode = (snap.getString("barcode") ?: "").trim()
+
+            // Convert legacy single-batch stock into a tracked InventoryBatch before adding a second batch
+            val workingBatches = mutableListOf<InventoryBatch>()
+            if (existingBatches.isEmpty() && currentStock > 0) {
+                val legacyBatch = InventoryBatch(
+                    id = legacyCarryoverRef.id,
+                    itemId = itemId,
+                    itemCode = itemCode,
+                    batchNumber = (snap.getString("batchNumber") ?: "").trim(),
+                    mfgDate = (snap.getString("mfgDate") ?: "").trim(),
+                    expiryDate = (snap.getString("expiryDate") ?: "").trim(),
+                    bestBeforeDate = "",
+                    quantity = currentStock,
+                    dateReceived = cleanReceived,
+                )
+                t.set(legacyCarryoverRef, legacyBatch.toCreateMap(clinicId, members))
+                workingBatches += legacyBatch
+            } else {
+                existingBatches.forEach { b ->
+                    val bSnap = existingBatchSnaps[b.id]
+                    if (bSnap != null && bSnap.exists()) {
+                        val q = (bSnap.getLong("quantity") ?: b.quantity.toLong()).toInt()
+                        workingBatches += b.copy(quantity = q)
+                    }
+                }
+            }
+
+            if (matchingExisting != null && existingBatchSnaps[matchingExisting.id]?.exists() == true) {
+                val updatedQty = (workingBatches.first { it.id == matchingExisting.id }.quantity + quantity).coerceIn(0, 10_000_000)
+                val targetRef = batchesRef(clinicId).document(matchingExisting.id)
+                t.update(
+                    targetRef,
+                    mapOf(
+                        "itemCode" to itemCode,
+                        "batchNumber" to cleanBatchNo,
+                        "mfgDate" to cleanMfg.ifBlank { matchingExisting.mfgDate },
+                        "expiryDate" to cleanExp.ifBlank { matchingExisting.expiryDate },
+                        "bestBeforeDate" to cleanBb.ifBlank { matchingExisting.bestBeforeDate },
+                        "quantity" to updatedQty,
+                        "dateReceived" to cleanReceived,
+                        "memberUids" to members,
+                        "lastUpdated" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                val idx = workingBatches.indexOfFirst { it.id == matchingExisting.id }
+                if (idx >= 0) {
+                    workingBatches[idx] = workingBatches[idx].copy(
+                        quantity = updatedQty,
+                        mfgDate = cleanMfg.ifBlank { matchingExisting.mfgDate },
+                        expiryDate = cleanExp.ifBlank { matchingExisting.expiryDate },
+                        bestBeforeDate = cleanBb.ifBlank { matchingExisting.bestBeforeDate },
+                    )
+                }
+            } else {
+                val created = InventoryBatch(
+                    id = newBatchDocRef.id,
+                    itemId = itemId,
+                    itemCode = itemCode,
+                    batchNumber = cleanBatchNo,
+                    mfgDate = cleanMfg,
+                    expiryDate = cleanExp,
+                    bestBeforeDate = cleanBb,
+                    quantity = quantity.coerceIn(0, 10_000_000),
+                    dateReceived = cleanReceived,
+                )
+                t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
+                workingBatches += created
+            }
+
+            val totalStock = workingBatches.sumOf { it.quantity }.coerceIn(0, 10_000_000)
+            val fefoPrimary = pickFefoSummaryBatch(workingBatches)
+
+            val itemUpdates = mutableMapOf<String, Any>(
+                "currentStock" to totalStock,
+                "memberUids" to members,
+                "lastUpdated" to FieldValue.serverTimestamp(),
+            )
+            if (fefoPrimary != null) {
+                itemUpdates["batchNumber"] = fefoPrimary.batchNumber.take(80)
+                itemUpdates["mfgDate"] = fefoPrimary.mfgDate.take(20)
+                itemUpdates["expiryDate"] = fefoPrimary.effectiveExpiryDate.take(20)
+            }
+            if (existingBarcode.isBlank() && optionalBarcodeToLink.isNotBlank()) {
+                itemUpdates["barcode"] = optionalBarcodeToLink.trim().take(128)
+            }
+            t.update(itemDoc, itemUpdates)
+
+            val batchAudit = buildList {
+                if (cleanBatchNo.isNotEmpty()) add("Batch $cleanBatchNo")
+                if (effectiveNewExpiry.isNotEmpty()) add("Exp $effectiveNewExpiry")
+                if (notes.isNotBlank()) add(notes.trim())
+            }.joinToString(" · ").take(500)
+
+            t.set(
+                logRef,
+                mapOf(
+                    "itemId" to itemId,
+                    "itemCode" to itemCode,
+                    "itemName" to (snap.getString("name") ?: "").take(200),
+                    "type" to TxType.IN,
+                    "quantity" to quantity,
+                    "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128),
+                    "staffRole" to staffRole.trim(),
+                    "wardOrSupplier" to supplier.trim().take(120),
+                    "clinicId" to clinicId,
+                    "memberUids" to members,
+                    "timestamp" to FieldValue.serverTimestamp(),
+                    "notes" to batchAudit,
+                ),
+            )
+            totalStock
+        }.await()
+    }
 
     suspend fun recordTransaction(
         clinicId: String,
@@ -989,47 +1264,238 @@ class FirestoreRepository(
         wardOrSupplier: String,
         notes: String,
         newBatch: String,
+        newExpiryDate: String = "",
+        preferredBatchId: String? = null,
+        newMfgDate: String = "",
+        newBestBeforeDate: String = "",
     ): Result<Int> = guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items/$itemId") {
+        require(type == TxType.IN || type == TxType.OUT || type == TxType.DISPOSED) {
+            "Unsupported stock movement type."
+        }
+        require(quantity > 0) { "Quantity must be greater than zero." }
+        val normalizedExpiry = if (type == TxType.IN && newExpiryDate.isNotBlank()) {
+            val parsed = CsvHelper.parseExpiryDate(newExpiryDate)
+            if (!parsed.valid) {
+                throw InventoryException("Expiry date '$newExpiryDate' could not be recognized. Use YYYY-MM-DD.")
+            }
+            parsed.isoDate.take(20)
+        } else {
+            ""
+        }
+        val uid = requireUserId()
         val members = clinicMembers(clinicId)
         val itemDoc = itemsRef(clinicId).document(itemId)
+        val trackedBatches = batchesRef(clinicId)
+            .whereArrayContains("memberUids", uid)
+            .get()
+            .await()
+            .toObjects(InventoryBatch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .filter { it.itemId == itemId }
+            .sortedWith(
+                compareBy<InventoryBatch>(
+                    { it.effectiveExpiryDate.ifBlank { "9999-12-31" } },
+                    { it.dateReceived.ifBlank { "9999-12-31" } },
+                    { it.batchNumber.lowercase() },
+                )
+            )
+
+        val newBatchDocRef = batchesRef(clinicId).document()
+        val legacyCarryoverRef = batchesRef(clinicId).document()
+        val logRef = txRef(clinicId).document()
+        val todayStr = LocalDate.now().toString()
+
         db.runTransaction { t ->
             val snap = t.get(itemDoc)
             if (!snap.exists()) throw InventoryException("This item no longer exists.")
-            val current = (snap.getLong("currentStock") ?: 0L).toInt()
-            val updated = if (type == TxType.OUT) {
-                if (current < quantity) throw InventoryException("Insufficient stock. Only $current on hand.")
-                current - quantity
-            } else {
-                current + quantity
+            val isDiscontinued = snap.getBoolean("discontinued") == true
+            if (isDiscontinued && type == TxType.IN) {
+                throw InventoryException("This item is discontinued. Reactivate it in Edit item before adding new stock.")
             }
+
+            // Read all batch docs upfront before any writes (Firestore transaction rule)
+            val batchSnaps = trackedBatches.associate { b ->
+                b.id to t.get(batchesRef(clinicId).document(b.id))
+            }
+
+            val current = (snap.getLong("currentStock") ?: 0L).toInt()
+            val itemCode = (snap.getString("itemCode") ?: "ITEM").take(128)
+            val subtractsStock = type == TxType.OUT || type == TxType.DISPOSED
+            if (subtractsStock && current < quantity) {
+                throw InventoryException("Insufficient stock. Only $current on hand.")
+            }
+
+            val liveBatches = trackedBatches.mapNotNull { b ->
+                val bSnap = batchSnaps[b.id]
+                if (bSnap != null && bSnap.exists()) {
+                    b.copy(quantity = (bSnap.getLong("quantity") ?: 0L).toInt())
+                } else null
+            }.toMutableList()
+
+            val snapBatch = (snap.getString("batchNumber") ?: "").trim()
+            val snapExpiry = (snap.getString("expiryDate") ?: "").trim()
+            val snapMfg = (snap.getString("mfgDate") ?: "").trim()
+
+            var updatedStock = if (subtractsStock) current - quantity else current + quantity
             val changes = mutableMapOf<String, Any>(
-                "currentStock" to updated,
+                "currentStock" to updatedStock,
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
-            if (type == TxType.IN && newBatch.isNotBlank()) changes["batchNumber"] = newBatch
+            var auditBatchNote = ""
+
+            if (liveBatches.isNotEmpty() || (type == TxType.IN && (newBatch.isNotBlank() || normalizedExpiry.isNotBlank() || newMfgDate.isNotBlank() || newBestBeforeDate.isNotBlank()))) {
+                if (liveBatches.isEmpty() && current > 0) {
+                    val legacy = InventoryBatch(
+                        id = legacyCarryoverRef.id,
+                        itemId = itemId,
+                        itemCode = itemCode,
+                        batchNumber = snapBatch,
+                        mfgDate = snapMfg,
+                        expiryDate = snapExpiry,
+                        quantity = current,
+                        dateReceived = todayStr,
+                    )
+                    t.set(legacyCarryoverRef, legacy.toCreateMap(clinicId, members))
+                    liveBatches += legacy
+                }
+
+                if (subtractsStock) {
+                    var remainingToDeduct = quantity
+                    val orderedBatches = if (!preferredBatchId.isNullOrBlank()) {
+                        val preferred = liveBatches.filter { it.id == preferredBatchId && it.quantity > 0 }
+                        val rest = liveBatches.filter { it.id != preferredBatchId && it.quantity > 0 }
+                        preferred + rest
+                    } else {
+                        liveBatches.filter { it.quantity > 0 }
+                    }
+
+                    val deductedLabels = mutableListOf<String>()
+                    for (batch in orderedBatches) {
+                        if (remainingToDeduct <= 0) break
+                        val take = minOf(remainingToDeduct, batch.quantity)
+                        val newBatchQty = batch.quantity - take
+                        t.update(
+                            batchesRef(clinicId).document(batch.id),
+                            mapOf(
+                                "quantity" to newBatchQty,
+                                "memberUids" to members,
+                                "lastUpdated" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        val idx = liveBatches.indexOfFirst { it.id == batch.id }
+                        if (idx >= 0) liveBatches[idx] = liveBatches[idx].copy(quantity = newBatchQty)
+                        deductedLabels += listOfNotNull(
+                            batch.batchNumber.takeIf { it.isNotBlank() }?.let { "Batch $it" },
+                            batch.effectiveExpiryDate.takeIf { it.isNotBlank() }?.let { "Exp $it" },
+                        ).joinToString(" · ")
+                        remainingToDeduct -= take
+                    }
+                    auditBatchNote = deductedLabels.filter { it.isNotBlank() }.joinToString(", ")
+                } else {
+                    val cleanBatch = newBatch.trim().take(80)
+                    val cleanMfg = newMfgDate.trim().take(20)
+                    val cleanBb = newBestBeforeDate.trim().take(20)
+                    val effExp = normalizedExpiry.ifBlank { cleanBb }
+                    val matchingBatch = liveBatches.firstOrNull { b ->
+                        val sameBatch = if (cleanBatch.isNotEmpty()) {
+                            b.batchNumber.equals(cleanBatch, ignoreCase = true)
+                        } else b.batchNumber.isBlank()
+                        sameBatch && b.effectiveExpiryDate == effExp
+                    }
+                    if (matchingBatch != null) {
+                        val newBatchQty = matchingBatch.quantity + quantity
+                        t.update(
+                            batchesRef(clinicId).document(matchingBatch.id),
+                            mapOf(
+                                "quantity" to newBatchQty,
+                                "dateReceived" to todayStr,
+                                "memberUids" to members,
+                                "lastUpdated" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        val idx = liveBatches.indexOfFirst { it.id == matchingBatch.id }
+                        if (idx >= 0) liveBatches[idx] = liveBatches[idx].copy(quantity = newBatchQty)
+                    } else {
+                        val created = InventoryBatch(
+                            id = newBatchDocRef.id,
+                            itemId = itemId,
+                            itemCode = itemCode,
+                            batchNumber = cleanBatch,
+                            mfgDate = cleanMfg,
+                            expiryDate = normalizedExpiry,
+                            bestBeforeDate = cleanBb,
+                            quantity = quantity,
+                            dateReceived = todayStr,
+                        )
+                        t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
+                        liveBatches += created
+                    }
+                }
+
+                updatedStock = liveBatches.sumOf { it.quantity }.coerceIn(0, 10_000_000)
+                changes["currentStock"] = updatedStock
+                val fefo = pickFefoSummaryBatch(liveBatches)
+                if (fefo != null) {
+                    changes["batchNumber"] = fefo.batchNumber.take(80)
+                    changes["mfgDate"] = fefo.mfgDate.take(20)
+                    changes["expiryDate"] = fefo.effectiveExpiryDate.take(20)
+                }
+            } else {
+                // Legacy single-item fallback (no batch rows)
+                if (type == TxType.IN && newBatch.isNotBlank()) {
+                    changes["batchNumber"] = newBatch.trim().take(80)
+                }
+                if (type == TxType.IN && normalizedExpiry.isNotBlank()) {
+                    changes["expiryDate"] = normalizedExpiry
+                }
+            }
+
             t.update(itemDoc, changes)
 
-            val log = txRef(clinicId).document()
+            val auditPrefix = auditBatchNote.ifBlank {
+                buildList {
+                    if (snapBatch.isNotEmpty()) add("Batch $snapBatch")
+                    if (snapExpiry.isNotEmpty()) add("Exp $snapExpiry")
+                }.joinToString(" · ")
+            }
+            val trimmedNotes = notes.trim()
+            val finalNotes = if (type == TxType.DISPOSED && auditPrefix.isNotEmpty()) {
+                if (trimmedNotes.isEmpty()) auditPrefix else "$auditPrefix · $trimmedNotes"
+            } else {
+                trimmedNotes
+            }.take(500)
+
             t.set(
-                log,
+                logRef,
                 mapOf(
                     "itemId" to itemId,
-                    "itemCode" to (snap.getString("itemCode") ?: ""),
-                    "itemName" to (snap.getString("name") ?: ""),
+                    "itemCode" to itemCode,
+                    "itemName" to (snap.getString("name") ?: "").take(200),
                     "type" to type,
                     "quantity" to quantity,
-                    "staffName" to staffName,
-                    "staffUserId" to staffUserId,
-                    "staffRole" to staffRole,
-                    "wardOrSupplier" to wardOrSupplier,
+                    "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128),
+                    "staffRole" to staffRole.trim(),
+                    "wardOrSupplier" to wardOrSupplier.trim().take(120),
                     "clinicId" to clinicId,
                     "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
-                    "notes" to notes,
+                    "notes" to finalNotes,
                 )
             )
-            updated
+            updatedStock
         }.await()
+    }
+
+    private fun pickFefoSummaryBatch(batches: List<InventoryBatch>): InventoryBatch? {
+        val active = batches.filter { it.quantity > 0 }
+        val pool = active.ifEmpty { batches }
+        return pool.minWithOrNull(
+            compareBy<InventoryBatch>(
+                { it.effectiveExpiryDate.ifBlank { "9999-12-31" } },
+                { it.dateReceived.ifBlank { "9999-12-31" } },
+                { it.batchNumber.lowercase() },
+            )
+        )
     }
 
     // ---- Helpers -------------------------------------------------------------
@@ -1047,10 +1513,10 @@ class FirestoreRepository(
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, operationType, path)
-        Result.failure(friendly(e))
+        Result.failure(friendly(e, path))
     }
 
-    private fun friendly(e: Throwable): Throwable {
+    private fun friendly(e: Throwable, path: String = ""): Throwable {
         generateSequence(e) { it.cause }.filterIsInstance<InventoryException>().firstOrNull()?.let { return it }
         generateSequence(e) { it.cause }.filterIsInstance<IllegalArgumentException>().firstOrNull()?.let {
             return InventoryException(it.message ?: "Invalid input.")
@@ -1060,22 +1526,52 @@ class FirestoreRepository(
             return InventoryException("No connection. Stock changes need a live connection so counts stay accurate.")
         }
         if (fs?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-            return InventoryException("Permission denied. Only this clinic's Admin can manage users and PINs.")
+            return when {
+                path.contains("store_users") || path.contains("clinic_invites") ->
+                    InventoryException("Permission denied. Only this clinic's Admin can manage users and PINs.")
+                path.contains("inventory_batches") ->
+                    InventoryException("Permission denied while saving batch records. Check your clinic access and try again.")
+                path.contains("inventory_items") ->
+                    InventoryException("Permission denied while saving inventory items. Make sure you are signed into this clinic and try again.")
+                else ->
+                    InventoryException("Permission denied for this clinic action.")
+            }
         }
         return InventoryException(e.message ?: "Something went wrong. Try again.")
     }
 
     private fun InventoryItem.toMap(clinicId: String, memberUids: List<String>): Map<String, Any> = mapOf(
-        "itemCode" to itemCode.trim(),
-        "name" to name,
-        "category" to category,
-        "unitOfMeasure" to unitOfMeasure,
-        "currentStock" to currentStock,
-        "reorderLevel" to reorderLevel,
-        "batchNumber" to batchNumber,
-        "expiryDate" to expiryDate,
+        "itemCode" to itemCode.trim().ifBlank { "ITEM" }.take(128),
+        "barcode" to barcode.trim().take(128),
+        "name" to name.trim().ifBlank { "Unnamed item" }.take(200),
+        "brand" to brand.trim().take(120),
+        "description" to description.trim().take(500),
+        "packageSize" to packageSize.trim().take(80),
+        "category" to category.trim().ifBlank { "Consumables" }.take(80),
+        "unitOfMeasure" to unitOfMeasure.trim().ifBlank { "Pieces" }.take(40),
+        "currentStock" to currentStock.coerceIn(0, 10_000_000),
+        "reorderLevel" to reorderLevel.coerceIn(0, 10_000_000),
+        "batchNumber" to batchNumber.trim().take(80),
+        "mfgDate" to mfgDate.trim().take(20),
+        "expiryDate" to expiryDate.trim().take(20),
+        "discontinued" to discontinued,
         "clinicId" to clinicId,
-        "memberUids" to memberUids,
+        "memberUids" to memberUids.distinct().take(50),
+        "lastUpdated" to FieldValue.serverTimestamp(),
+    )
+
+    private fun InventoryBatch.toCreateMap(clinicId: String, memberUids: List<String>): Map<String, Any> = mapOf(
+        "itemId" to itemId.trim().take(128),
+        "itemCode" to itemCode.trim().ifBlank { "ITEM" }.take(128),
+        "batchNumber" to batchNumber.trim().take(80),
+        "mfgDate" to mfgDate.trim().take(20),
+        "expiryDate" to expiryDate.trim().take(20),
+        "bestBeforeDate" to bestBeforeDate.trim().take(20),
+        "quantity" to quantity.coerceIn(0, 10_000_000),
+        "dateReceived" to dateReceived.trim().take(20),
+        "clinicId" to clinicId,
+        "memberUids" to memberUids.distinct().take(50),
+        "createdAt" to FieldValue.serverTimestamp(),
         "lastUpdated" to FieldValue.serverTimestamp(),
     )
 }

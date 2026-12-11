@@ -257,12 +257,413 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
     dbA.collection("clinic_alerts").where("recipientUids", "array-contains", ADMIN_A).get()
   );
   await assertFails(dbB.collection("clinic_alerts").doc("alert_clinic_a").get());
-  await assertFails(
+  await assertFails(dbB.collection("clinic_alerts").get());
+  const emptyAlertsForB = await assertSucceeds(
     dbB.collection("clinic_alerts").where("recipientUids", "array-contains", ADMIN_B).get()
   );
+  if (emptyAlertsForB.size !== 0) throw new Error("Outsider should see 0 alerts");
   await assertSucceeds(
     dbA.collection("clinic_alerts").doc("alert_clinic_a").update({
       dismissedByUids: [ADMIN_A],
     })
+  );
+});
+
+test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outsider fails", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("clinics").doc(CLINIC_A).set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A,
+      role: "ADMIN",
+      joinCode: CODE_A,
+      joinedAt: now,
+    });
+  });
+
+  const dbA = testEnv.authenticatedContext(ADMIN_A).firestore();
+  const dbB = testEnv.authenticatedContext(ADMIN_B).firestore();
+  const importTime = new Date(Date.now() - 1000);
+
+  // Import 25 items in chunks of 10 (mirroring FirestoreRepository.importItems)
+  for (let start = 0; start < 25; start += 10) {
+    const batch = dbA.batch();
+    for (let i = start; i < Math.min(start + 10, 25); i++) {
+      const code = `SKU-00${i}`;
+      batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc(code), {
+        itemCode: code,
+        name: `Nursing Item ${i}`,
+        category: "Consumables",
+        unitOfMeasure: "Pieces",
+        currentStock: i === 0 ? 0 : i * 5,
+        reorderLevel: 10,
+        batchNumber: `B-${i}`,
+        expiryDate: "2028-12-20",
+        clinicId: CLINIC_A,
+        memberUids: [ADMIN_A],
+        lastUpdated: importTime,
+      });
+    }
+    await assertSucceeds(batch.commit());
+  }
+
+  // Re-import existing item as Admin (including itemCode formatting update on same docId)
+  const updateBatch = dbA.batch();
+  updateBatch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("SKU-000"), {
+    itemCode: "SKU-000",
+    name: "Nursing Item 0 Updated",
+    category: "PPE",
+    unitOfMeasure: "Boxes",
+    currentStock: 0,
+    reorderLevel: 5,
+    batchNumber: "",
+    expiryDate: "2028-12-31",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A],
+    lastUpdated: new Date(Date.now() - 500),
+  });
+  await assertSucceeds(updateBatch.commit());
+
+  // Outsider (Admin B) cannot import into Clinic A
+  await assertFails(
+    dbB.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("ROGUE-1").set({
+      itemCode: "ROGUE-1",
+      name: "Unauthorized Item",
+      category: "Consumables",
+      unitOfMeasure: "Pieces",
+      currentStock: 0,
+      reorderLevel: 0,
+      batchNumber: "",
+      expiryDate: "",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_B],
+      lastUpdated: importTime,
+    })
+  );
+});
+
+test("Clinic member can record DISPOSED expired depletion and restock new batch; invalid type and outsider fail", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("clinics").doc(CLINIC_A).set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
+      uid: NURSE_A,
+      role: "STAFF",
+      joinCode: CODE_A,
+      joinedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001").set({
+      itemCode: "EXP-001",
+      name: "Expired Sterile Gauze",
+      category: "Dressing",
+      unitOfMeasure: "Packs",
+      currentStock: 12,
+      reorderLevel: 5,
+      batchNumber: "OLD-B1",
+      expiryDate: "2024-01-01",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      lastUpdated: now,
+    });
+  });
+
+  const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbOutsider = testEnv.authenticatedContext(ADMIN_B).firestore();
+  const txTime = new Date(Date.now() - 1000);
+
+  // Nurse depletes expired stock to 0 and writes a DISPOSED audit transaction
+  const disposeBatch = dbNurse.batch();
+  disposeBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
+    currentStock: 0,
+    lastUpdated: txTime,
+  });
+  disposeBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_dispose_1"), {
+    itemId: "EXP-001",
+    itemCode: "EXP-001",
+    itemName: "Expired Sterile Gauze",
+    type: "DISPOSED",
+    quantity: 12,
+    staffName: "Nurse Sara",
+    staffUserId: "nurse_sara_doc",
+    staffRole: "STAFF",
+    wardOrSupplier: "Biohazard bin",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A],
+    timestamp: txTime,
+    notes: "Batch OLD-B1 · Exp 2024-01-01",
+  });
+  await assertSucceeds(disposeBatch.commit());
+
+  // Nurse restocks a fresh batch with updated expiryDate
+  const restockTime = new Date(Date.now() - 500);
+  const restockBatch = dbNurse.batch();
+  restockBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
+    currentStock: 30,
+    batchNumber: "NEW-B2",
+    expiryDate: "2029-06-30",
+    lastUpdated: restockTime,
+  });
+  restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_restock_1"), {
+    itemId: "EXP-001",
+    itemCode: "EXP-001",
+    itemName: "Expired Sterile Gauze",
+    type: "IN",
+    quantity: 30,
+    staffName: "Nurse Sara",
+    staffUserId: "nurse_sara_doc",
+    staffRole: "STAFF",
+    wardOrSupplier: "MedSupply Co",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A],
+    timestamp: restockTime,
+    notes: "",
+  });
+  await assertSucceeds(restockBatch.commit());
+
+  // Invalid transaction type must fail
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_bad_type").set({
+      itemId: "EXP-001",
+      itemCode: "EXP-001",
+      itemName: "Expired Sterile Gauze",
+      type: "WRITEOFF",
+      quantity: 1,
+      staffName: "Nurse Sara",
+      staffUserId: "nurse_sara_doc",
+      staffRole: "STAFF",
+      wardOrSupplier: "Biohazard bin",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      timestamp: restockTime,
+      notes: "",
+    })
+  );
+
+  // Outsider cannot record DISPOSED transaction in Clinic A
+  await assertFails(
+    dbOutsider.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_rogue_dispose").set({
+      itemId: "EXP-001",
+      itemCode: "EXP-001",
+      itemName: "Expired Sterile Gauze",
+      type: "DISPOSED",
+      quantity: 1,
+      staffName: "Outsider",
+      staffUserId: "",
+      staffRole: "",
+      wardOrSupplier: "Destroyed",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_B],
+      timestamp: restockTime,
+      notes: "",
+    })
+  );
+});
+
+test("Items support separate itemCode and editable product barcode while remaining backward-compatible with legacy items", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("clinics").doc(CLINIC_A).set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
+      uid: NURSE_A,
+      role: "STAFF",
+      joinCode: CODE_A,
+      joinedAt: now,
+    });
+    // Legacy item without barcode field
+    await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").set({
+      itemCode: "CS-LEGACY-1",
+      name: "Legacy Syringe 5ml",
+      category: "Consumables",
+      unitOfMeasure: "Pieces",
+      currentStock: 50,
+      reorderLevel: 10,
+      batchNumber: "L1",
+      expiryDate: "2028-05-01",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      lastUpdated: now,
+    });
+  });
+
+  const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
+  const t1 = new Date(Date.now() - 1000);
+
+  // Staff can create a new item with both Central Store itemCode and product barcode
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001").set({
+      itemCode: "CS-IV-001",
+      barcode: "8901234500012",
+      name: "20G IV Cannula",
+      category: "Consumables",
+      unitOfMeasure: "Pieces",
+      currentStock: 100,
+      reorderLevel: 20,
+      batchNumber: "B1",
+      expiryDate: "2028-12-20",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      lastUpdated: t1,
+    })
+  );
+
+  // Staff can still update stock on a legacy item that has no barcode field
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      currentStock: 45,
+      lastUpdated: t1,
+    })
+  );
+
+  // Staff can link a product barcode onto an existing legacy item without changing itemCode
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      barcode: "4006381333931",
+      memberUids: [ADMIN_A, NURSE_A],
+      lastUpdated: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized barcode (> 128 chars) must be rejected
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      barcode: "9".repeat(129),
+      lastUpdated: new Date(Date.now() - 200),
+    })
+  );
+
+  // Clinic Admin can mark an item discontinued and reactivate it; non-admin Staff cannot change discontinued
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      discontinued: true,
+      lastUpdated: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      discontinued: true,
+      lastUpdated: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
+      discontinued: false,
+      lastUpdated: new Date(Date.now() - 50),
+    })
+  );
+});
+
+test("Clinic members can create and update FEFO inventory_batches with valid schema; outsiders and invalid deletes fail", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("clinics").doc(CLINIC_A).set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
+      uid: NURSE_A,
+      role: "STAFF",
+      joinCode: CODE_A,
+      joinedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A,
+      role: "ADMIN",
+      joinCode: CODE_A,
+      joinedAt: now,
+    });
+  });
+
+  const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
+  const dbOutsider = testEnv.authenticatedContext(ADMIN_B).firestore();
+  const t1 = new Date(Date.now() - 1000);
+
+  // Staff can create item with Smart Scan metadata and initial batch record
+  const createBatch = dbNurse.batch();
+  createBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-PARA-500"), {
+    itemCode: "CS-PARA-500",
+    barcode: "1234567890123",
+    name: "Paracetamol 500mg",
+    brand: "MedCare",
+    description: "Oral analgesic",
+    packageSize: "20 Tablets",
+    category: "Consumables",
+    unitOfMeasure: "Tablets",
+    currentStock: 200,
+    reorderLevel: 40,
+    batchNumber: "B2026-001",
+    mfgDate: "2026-10-12",
+    expiryDate: "2028-10-12",
+    discontinued: false,
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A],
+    lastUpdated: t1,
+  });
+  createBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1"), {
+    itemId: "CS-PARA-500",
+    itemCode: "CS-PARA-500",
+    batchNumber: "B2026-001",
+    mfgDate: "2026-10-12",
+    expiryDate: "2028-10-12",
+    bestBeforeDate: "",
+    quantity: 200,
+    dateReceived: "2026-12-09",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A],
+    createdAt: t1,
+    lastUpdated: t1,
+  });
+  await assertSucceeds(createBatch.commit());
+
+  // Staff can deduct quantity on an existing batch
+  await assertSucceeds(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").update({
+      quantity: 180,
+      lastUpdated: new Date(Date.now() - 500),
+    })
+  );
+
+  // Staff cannot delete a batch record directly (audit safety), while Admin can
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete()
+  );
+
+  // Outsider cannot read or write batches in Clinic A
+  await assertFails(
+    dbOutsider.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").get()
+  );
+
+  await assertSucceeds(
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete()
   );
 });

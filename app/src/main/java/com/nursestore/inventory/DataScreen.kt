@@ -71,7 +71,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
 
         Panel("Import") {
             Text(
-                "Choose a CSV with these columns. Items with a matching itemCode are updated; new codes are created.",
+                "Choose a CSV with Central Store itemCode and optional product barcode or discontinued status. Blank currentStock cells default to 0, and Excel expiry dates (e.g. 20-12-2028, 2028-20-12, Dec 2028) are automatically arranged to YYYY-MM-DD.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
@@ -135,6 +135,23 @@ private fun PreviewPanel(p: ImportPreview, busy: Boolean, onImport: () -> Unit, 
             Text(p.fatal, color = Palette.Low)
         } else {
             Text("${p.valid.size} of ${p.totalRows} rows are ready to import.", style = MaterialTheme.typography.bodyMedium)
+            val adjustments = buildList {
+                if (p.datesFormattedCount > 0) {
+                    val label = if (p.datesFormattedCount == 1) "expiry date" else "expiry dates"
+                    add("Auto-arranged ${p.datesFormattedCount} $label to YYYY-MM-DD")
+                }
+                if (p.emptyStockCount > 0) {
+                    val label = if (p.emptyStockCount == 1) "blank stock cell" else "blank stock cells"
+                    add("Set ${p.emptyStockCount} $label to 0")
+                }
+            }
+            if (adjustments.isNotEmpty()) {
+                Text(
+                    adjustments.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Ok,
+                )
+            }
             if (p.errors.isNotEmpty()) {
                 Text("${p.errors.size} skipped:", style = MaterialTheme.typography.bodyMedium, color = Palette.Low)
                 p.errors.take(6).forEach {

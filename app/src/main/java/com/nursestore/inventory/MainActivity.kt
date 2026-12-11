@@ -69,6 +69,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.nursestore.inventory.smartscan.ScanStage
+import com.nursestore.inventory.smartscan.SmartProductScannerScreen
+import com.nursestore.inventory.smartscan.SmartScanMode
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,8 +88,11 @@ private object Routes {
     const val DATA = "data"
     const val USERS = "users"
     const val SCAN = "scan/{purpose}"
+    const val SMART_SCAN = "smart_scan?mode={mode}&stage={stage}"
     const val EDIT = "edit?itemId={itemId}&code={code}"
     fun scan(purpose: String) = "scan/$purpose"
+    fun smartScan(mode: String = "standalone", stage: String = ScanStage.FRONT_LABEL.name) =
+        "smart_scan?mode=$mode&stage=$stage"
     fun edit(itemId: String? = null, code: String? = null): String {
         val parts = buildList {
             if (itemId != null) add("itemId=${Uri.encode(itemId)}")
@@ -272,7 +278,7 @@ private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUse
 
     val tabs = if (activeUser.isAdminRole) adminTabs else staffTabs
     val onTabs = tabs.any { it.route == route }
-    val fullscreen = route == Routes.SCAN
+    val fullscreen = route == Routes.SCAN || route == Routes.SMART_SCAN
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -326,17 +332,21 @@ private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUse
                         elevation = FloatingActionButtonDefaults.elevation(1.dp, 1.dp, 1.dp, 1.dp),
                     )
                     ExtendedFloatingActionButton(
-                        onClick = { nav.navigate(Routes.scan("lookup")) },
+                        onClick = { nav.navigate(Routes.smartScan()) },
                         icon = { Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null) },
-                        text = { Text("Scan barcode") },
+                        text = { Text("Smart Scan") },
                         containerColor = Palette.Scrub, contentColor = Palette.OnAccent,
                         shape = RoundedCornerShape(10.dp),
                         elevation = FloatingActionButtonDefaults.elevation(2.dp, 2.dp, 2.dp, 2.dp),
+                        modifier = Modifier.testTag("smart_scan_fab"),
                     )
                 }
             }
         },
     ) { inner ->
+        val items by vm.items.collectAsStateWithLifecycle()
+        val batches by vm.batches.collectAsStateWithLifecycle()
+
         NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.fillMaxSize()) {
             composable(Routes.HOME) {
                 HomeScreen(
@@ -346,6 +356,9 @@ private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUse
                     onScan = { nav.navigate(Routes.scan("lookup")) },
                     onEdit = { nav.navigate(Routes.edit(itemId = it)) },
                     onRegister = { nav.navigate(Routes.edit(code = it)) },
+                    onSmartScanBatch = {
+                        nav.navigate(Routes.smartScan(mode = "batch", stage = ScanStage.DATE_AND_BATCH.name))
+                    },
                 )
             }
             composable(Routes.HISTORY) { HistoryScreen(vm, inner) }
@@ -367,6 +380,73 @@ private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUse
                 )
             }
             composable(
+                Routes.SMART_SCAN,
+                arguments = listOf(
+                    navArgument("mode") { type = NavType.StringType; defaultValue = "standalone" },
+                    navArgument("stage") { type = NavType.StringType; defaultValue = ScanStage.FRONT_LABEL.name },
+                ),
+            ) { backEntry ->
+                val modeArg = backEntry.arguments?.getString("mode").orEmpty()
+                val stageArg = backEntry.arguments?.getString("stage").orEmpty()
+                val scanMode = when (modeArg) {
+                    "form" -> SmartScanMode.ITEM_FORM
+                    "batch" -> SmartScanMode.STOCK_IN_BATCH
+                    else -> SmartScanMode.STANDALONE
+                }
+                val initialStage = ScanStage.entries.firstOrNull { it.name == stageArg }
+                    ?: ScanStage.FRONT_LABEL
+
+                SmartProductScannerScreen(
+                    existingItems = items,
+                    existingBatches = batches,
+                    mode = scanMode,
+                    initialStage = initialStage,
+                    onConfirmDraft = { draft ->
+                        when (scanMode) {
+                            SmartScanMode.ITEM_FORM -> {
+                                vm.setPendingSmartScan(draft)
+                                nav.popBackStack()
+                            }
+                            SmartScanMode.STOCK_IN_BATCH -> {
+                                vm.applySmartScanToOpenSheet(draft)
+                                nav.popBackStack()
+                            }
+                            SmartScanMode.STANDALONE -> {
+                                val matched = draft.matchedItemId?.let { id -> items.firstOrNull { it.id == id } }
+                                if (matched != null) {
+                                    nav.popBackStack()
+                                    vm.openSheetWithSmartScan(matched, draft)
+                                } else {
+                                    vm.setPendingSmartScan(draft)
+                                    nav.navigate(Routes.edit()) {
+                                        popUpTo(Routes.SMART_SCAN) { inclusive = true }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onEditManually = { draft ->
+                        when (scanMode) {
+                            SmartScanMode.ITEM_FORM -> {
+                                vm.setPendingSmartScan(draft)
+                                nav.popBackStack()
+                            }
+                            SmartScanMode.STOCK_IN_BATCH -> {
+                                vm.applySmartScanToOpenSheet(draft)
+                                nav.popBackStack()
+                            }
+                            SmartScanMode.STANDALONE -> {
+                                vm.setPendingSmartScan(draft)
+                                nav.navigate(Routes.edit(itemId = draft.matchedItemId)) {
+                                    popUpTo(Routes.SMART_SCAN) { inclusive = true }
+                                }
+                            }
+                        }
+                    },
+                    onCancel = { nav.popBackStack() },
+                )
+            }
+            composable(
                 Routes.EDIT,
                 arguments = listOf(
                     navArgument("itemId") { type = NavType.StringType; nullable = true; defaultValue = null },
@@ -379,6 +459,7 @@ private fun AppRoot(vm: InventoryViewModel, clinic: Clinic, activeUser: StoreUse
                     presetCode = backEntry.arguments?.getString("code"),
                     onBack = { nav.popBackStack() },
                     onScanCode = { nav.navigate(Routes.scan("fill")) },
+                    onSmartScan = { nav.navigate(Routes.smartScan(mode = "form")) },
                 )
             }
         }

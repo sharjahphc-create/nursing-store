@@ -83,28 +83,54 @@
       "type": "object",
       "properties": {
         "itemCode": { "type": "string" },
+        "barcode": { "type": "string" },
         "name": { "type": "string" },
+        "brand": { "type": "string" },
+        "description": { "type": "string" },
+        "packageSize": { "type": "string" },
         "category": { "type": "string" },
         "unitOfMeasure": { "type": "string" },
         "currentStock": { "type": "integer" },
         "reorderLevel": { "type": "integer" },
         "batchNumber": { "type": "string" },
+        "mfgDate": { "type": "string" },
         "expiryDate": { "type": "string" },
+        "discontinued": { "type": "boolean" },
         "clinicId": { "type": "string" },
         "memberUids": { "type": "array" },
         "lastUpdated": { "type": "string", "format": "date-time" }
       },
       "required": ["itemCode", "name", "category", "unitOfMeasure", "currentStock", "reorderLevel", "batchNumber", "expiryDate", "clinicId", "memberUids", "lastUpdated"]
     },
+    "InventoryBatch": {
+      "title": "InventoryBatch",
+      "description": "Batch-level inventory record tracking manufacturing date, expiry date, best-before date, and FEFO stock count per product.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string" },
+        "itemCode": { "type": "string" },
+        "batchNumber": { "type": "string" },
+        "mfgDate": { "type": "string" },
+        "expiryDate": { "type": "string" },
+        "bestBeforeDate": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "dateReceived": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastUpdated": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "itemCode", "batchNumber", "mfgDate", "expiryDate", "bestBeforeDate", "quantity", "dateReceived", "clinicId", "memberUids", "createdAt", "lastUpdated"]
+    },
     "StockTransaction": {
       "title": "StockTransaction",
-      "description": "Append-only stock IN/OUT audit record within a clinic.",
+      "description": "Append-only stock IN, OUT, and DISPOSED audit record within a clinic.",
       "type": "object",
       "properties": {
         "itemId": { "type": "string" },
         "itemCode": { "type": "string" },
         "itemName": { "type": "string" },
-        "type": { "type": "string", "enum": ["IN", "OUT"] },
+        "type": { "type": "string", "enum": ["IN", "OUT", "DISPOSED"] },
         "quantity": { "type": "integer" },
         "staffName": { "type": "string" },
         "staffUserId": { "type": "string" },
@@ -164,6 +190,10 @@
     "/clinics/{clinicId}/inventory_items/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Clinic-scoped inventory items."
+    },
+    "/clinics/{clinicId}/inventory_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/InventoryBatch" },
+      "description": "Clinic-scoped batch-level stock records with MFG, EXP, and FEFO support."
     },
     "/clinics/{clinicId}/stock_transactions/{txId}": {
       "schema": { "$ref": "#/entities/StockTransaction" },

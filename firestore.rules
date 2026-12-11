@@ -26,12 +26,20 @@ service cloud.firestore {
     }
 
     function isClinicMember(clinicId) {
-      return isSignedIn() && exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid));
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) ||
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/clinics/$(clinicId)).data.memberUids)
+      );
     }
 
     function isClinicAdmin(clinicId) {
-      return isClinicMember(clinicId) &&
-        get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN';
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN') ||
+        (exists(/databases/$(database)/documents/clinics/$(clinicId)) &&
+          get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid)
+      );
     }
 
     function isValidClinic(data) {
@@ -116,20 +124,50 @@ service cloud.firestore {
           'clinicId', 'memberUids', 'lastUpdated'
         ])
         && data.keys().hasOnly([
-          'itemCode', 'name', 'category', 'unitOfMeasure',
-          'currentStock', 'reorderLevel', 'batchNumber', 'expiryDate',
+          'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
+          'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
+          'batchNumber', 'mfgDate', 'expiryDate', 'discontinued',
           'clinicId', 'memberUids', 'lastUpdated'
         ])
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 128))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 120))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('packageSize' in data) || (data.packageSize is string && data.packageSize.size() <= 80))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
         && data.unitOfMeasure is string && data.unitOfMeasure.size() >= 1 && data.unitOfMeasure.size() <= 40
         && data.currentStock is int && data.currentStock >= 0 && data.currentStock <= 10000000
         && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 10000000
         && data.batchNumber is string && data.batchNumber.size() <= 80
+        && (!('mfgDate' in data) || (data.mfgDate is string && data.mfgDate.size() <= 20))
         && data.expiryDate is string && data.expiryDate.size() <= 20
+        && (!('discontinued' in data) || data.discontinued is bool)
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
+        && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
+    }
+
+    function isValidInventoryBatch(data, clinicId) {
+      return data.keys().hasAll([
+          'itemId', 'itemCode', 'batchNumber', 'mfgDate', 'expiryDate', 'bestBeforeDate',
+          'quantity', 'dateReceived', 'clinicId', 'memberUids', 'createdAt', 'lastUpdated'
+        ])
+        && data.keys().hasOnly([
+          'itemId', 'itemCode', 'batchNumber', 'mfgDate', 'expiryDate', 'bestBeforeDate',
+          'quantity', 'dateReceived', 'clinicId', 'memberUids', 'createdAt', 'lastUpdated'
+        ])
+        && isValidId(data.itemId)
+        && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
+        && data.batchNumber is string && data.batchNumber.size() <= 80
+        && data.mfgDate is string && data.mfgDate.size() <= 20
+        && data.expiryDate is string && data.expiryDate.size() <= 20
+        && data.bestBeforeDate is string && data.bestBeforeDate.size() <= 20
+        && data.quantity is int && data.quantity >= 0 && data.quantity <= 10000000
+        && data.dateReceived is string && data.dateReceived.size() <= 20
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.createdAt is timestamp && data.createdAt <= request.time
         && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
     }
 
@@ -147,7 +185,7 @@ service cloud.firestore {
         && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
         && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200
-        && data.type in ['IN', 'OUT']
+        && data.type in ['IN', 'OUT', 'DISPOSED']
         && data.quantity is int && data.quantity > 0 && data.quantity <= 10000000
         && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
         && data.staffUserId is string && data.staffUserId.size() <= 128
@@ -385,7 +423,7 @@ service cloud.firestore {
 
       match /inventory_items/{itemId} {
         allow get: if isSignedIn() && isValidId(itemId) && isClinicMember(clinicId);
-        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
         allow create: if isSignedIn()
           && isValidId(itemId)
           && isClinicMember(clinicId)
@@ -395,13 +433,50 @@ service cloud.firestore {
           && isClinicMember(clinicId)
           && isValidId(itemId)
           && isValidInventoryItem(incoming(), clinicId)
-          && incoming().itemCode == existing().itemCode
+          && request.auth.uid in incoming().memberUids
           && incoming().clinicId == existing().clinicId
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'category', 'unitOfMeasure', 'currentStock',
-            'reorderLevel', 'batchNumber', 'expiryDate', 'memberUids', 'lastUpdated'
-          ]);
+          && (
+            (
+              incoming().itemCode == existing().itemCode &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'barcode', 'name', 'brand', 'description', 'packageSize',
+                'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
+                'batchNumber', 'mfgDate', 'expiryDate', 'memberUids', 'lastUpdated'
+              ])
+            ) ||
+            (
+              isClinicAdmin(clinicId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
+                'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
+                'batchNumber', 'mfgDate', 'expiryDate', 'discontinued', 'memberUids', 'lastUpdated'
+              ])
+            )
+          );
         allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId);
+      }
+
+      match /inventory_batches/{batchId} {
+        allow get: if isSignedIn() && isValidId(batchId) && isClinicMember(clinicId);
+        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn()
+          && isValidId(batchId)
+          && isClinicMember(clinicId)
+          && isValidInventoryBatch(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids;
+        allow update: if isSignedIn()
+          && isValidId(batchId)
+          && isClinicMember(clinicId)
+          && isValidInventoryBatch(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids
+          && incoming().clinicId == existing().clinicId
+          && incoming().itemId == existing().itemId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'itemCode', 'batchNumber', 'mfgDate', 'expiryDate', 'bestBeforeDate',
+            'quantity', 'dateReceived', 'memberUids', 'lastUpdated'
+          ]);
+        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId);
       }
 
       match /stock_transactions/{txId} {

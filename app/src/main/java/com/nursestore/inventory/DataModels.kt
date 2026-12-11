@@ -16,6 +16,16 @@ object Categories {
 object TxType {
     const val IN = "IN"
     const val OUT = "OUT"
+    const val DISPOSED = "DISPOSED"
+}
+
+object DisposalReasons {
+    val all = listOf(
+        "Biohazard bin",
+        "Pharmacy return",
+        "Destroyed",
+        "Quarantine hold",
+    )
 }
 
 object UserRole {
@@ -95,17 +105,46 @@ data class ClinicInvite(
 data class InventoryItem(
     @DocumentId val id: String = "",
     val itemCode: String = "",
+    val barcode: String = "",
     val name: String = "",
+    val brand: String = "",
+    val description: String = "",
+    val packageSize: String = "",
     val category: String = "Consumables",
     val unitOfMeasure: String = "Pieces",
     val currentStock: Int = 0,
     val reorderLevel: Int = 0,
     val batchNumber: String = "",
+    val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
     val expiryDate: String = "", // YYYY-MM-DD, blank when not applicable
+    val discontinued: Boolean = false,
     val clinicId: String = "",
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val lastUpdated: Timestamp? = null,
 )
+
+/** Firestore subcollection: clinics/{clinicId}/inventory_batches. Tracks batch-level MFG, EXP, Best Before, and FEFO stock. */
+@Keep
+@IgnoreExtraProperties
+data class InventoryBatch(
+    @DocumentId val id: String = "",
+    val itemId: String = "",
+    val itemCode: String = "",
+    val batchNumber: String = "",
+    val mfgDate: String = "",
+    val expiryDate: String = "",
+    val bestBeforeDate: String = "",
+    val quantity: Int = 0,
+    val dateReceived: String = "",
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val lastUpdated: Timestamp? = null,
+) {
+    /** Effective date used for FEFO ordering and expiry checks (EXP takes priority over Best Before). */
+    val effectiveExpiryDate: String
+        get() = expiryDate.ifBlank { bestBeforeDate }
+}
 
 /** Firestore subcollection: clinics/{clinicId}/stock_transactions. Append-only audit trail. */
 @Keep
@@ -151,7 +190,7 @@ data class StoreUser(
 
 enum class ExpiryState { NONE, OK, SOON, EXPIRED }
 
-fun InventoryItem.isLowStock(): Boolean = currentStock <= reorderLevel
+fun InventoryItem.isLowStock(): Boolean = !discontinued && currentStock <= reorderLevel
 
 fun InventoryItem.expiryState(today: LocalDate = LocalDate.now(), soonDays: Long = 30): ExpiryState {
     if (expiryDate.isBlank()) return ExpiryState.NONE

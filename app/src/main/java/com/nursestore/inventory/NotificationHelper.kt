@@ -25,7 +25,7 @@ object NotificationHelper {
             "Admin Stock Activity",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Alerts clinic Admins when staff take out or add stock."
+            description = "Alerts clinic Admins when staff add, take out, or dispose of stock."
         }
 
         val clinicChannel = NotificationChannel(
@@ -61,11 +61,24 @@ object NotificationHelper {
         ensureChannels(context)
 
         val isIn = tx.type == TxType.IN
-        val actionVerb = if (isIn) "added" else "took"
-        val direction = if (isIn) "Stock IN (+)" else "Stock OUT (−)"
+        val isDisposed = tx.type == TxType.DISPOSED
+        val actionVerb = when {
+            isIn -> "added"
+            isDisposed -> "disposed"
+            else -> "took"
+        }
+        val direction = when {
+            isIn -> "Stock IN (+)"
+            isDisposed -> "Expired Disposed (\u2212)"
+            else -> "Stock OUT (\u2212)"
+        }
         val title = if (clinicName.isNotBlank()) "$clinicName · $direction" else direction
         val targetSuffix = tx.wardOrSupplier.trim().takeIf { it.isNotEmpty() }?.let {
-            if (isIn) " from $it" else " for $it"
+            when {
+                isIn -> " from $it"
+                isDisposed -> " ($it)"
+                else -> " for $it"
+            }
         }.orEmpty()
         val body = "${tx.staffName.ifBlank { "Staff" }} $actionVerb ${tx.quantity} × ${tx.itemName}$targetSuffix"
 

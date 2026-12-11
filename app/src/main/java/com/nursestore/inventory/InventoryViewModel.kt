@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.nursestore.inventory.smartscan.SmartScanDraft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,14 +25,37 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class StockFilter { ALL, LOW, EXPIRING }
+enum class StockFilter { ALL, LOW, EXPIRING, DISCONTINUED }
 enum class ExportKind { INVENTORY, TRANSACTIONS, TEMPLATE }
 
-data class Summary(val total: Int = 0, val low: Int = 0, val expiring: Int = 0)
-data class SheetRequest(val item: InventoryItem, val type: String)
+data class Summary(
+    val total: Int = 0,
+    val low: Int = 0,
+    val expiring: Int = 0,
+    val expiredWithStock: Int = 0,
+    val discontinued: Int = 0,
+)
+data class SheetRequest(
+    val item: InventoryItem,
+    val type: String,
+    val prefillQty: Int? = null,
+    val prefillBatch: String = "",
+    val prefillMfgDate: String = "",
+    val prefillExpiryDate: String = "",
+    val prefillBestBeforeDate: String = "",
+    val prefillVersion: Long = 0L,
+)
 data class TxForm(
-    val type: String, val quantity: Int, val staff: String,
-    val wardOrSupplier: String, val notes: String, val batch: String,
+    val type: String,
+    val quantity: Int,
+    val staff: String,
+    val wardOrSupplier: String,
+    val notes: String,
+    val batch: String,
+    val newExpiryDate: String = "",
+    val preferredBatchId: String? = null,
+    val newMfgDate: String = "",
+    val newBestBeforeDate: String = "",
 )
 data class AdminStockNotification(
     val clinicId: String,
@@ -79,6 +103,9 @@ class InventoryViewModel(
     private val _items = MutableStateFlow<List<InventoryItem>>(emptyList())
     val items: StateFlow<List<InventoryItem>> = _items.asStateFlow()
 
+    private val _batches = MutableStateFlow<List<InventoryBatch>>(emptyList())
+    val batches: StateFlow<List<InventoryBatch>> = _batches.asStateFlow()
+
     private val _transactions = MutableStateFlow<List<StockTransaction>>(emptyList())
     val transactions: StateFlow<List<StockTransaction>> = _transactions.asStateFlow()
 
@@ -109,35 +136,61 @@ class InventoryViewModel(
     val filter = MutableStateFlow(StockFilter.ALL)
 
     val summary: StateFlow<Summary> = items.map { list ->
+        val active = list.filter { !it.discontinued }
         Summary(
-            total = list.size,
-            low = list.count { it.isLowStock() },
-            expiring = list.count { it.expiryState() == ExpiryState.SOON || it.expiryState() == ExpiryState.EXPIRED },
+            total = active.size,
+            low = active.count { it.isLowStock() },
+            expiring = active.count {
+                it.currentStock > 0 && (it.expiryState() == ExpiryState.SOON || it.expiryState() == ExpiryState.EXPIRED)
+            },
+            expiredWithStock = active.count {
+                it.currentStock > 0 && it.expiryState() == ExpiryState.EXPIRED
+            },
+            discontinued = list.count { it.discontinued },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Summary())
 
     val visibleItems: StateFlow<List<InventoryItem>> = combine(items, query, filter) { list, q, f ->
         val needle = q.trim()
-        list.asSequence()
+        val filtered = list.asSequence()
             .filter {
                 needle.isEmpty() || it.name.contains(needle, true) || it.itemCode.contains(needle, true) ||
-                    it.batchNumber.contains(needle, true) || it.category.contains(needle, true)
+                    it.barcode.contains(needle, true) || it.batchNumber.contains(needle, true) ||
+                    it.category.contains(needle, true)
             }
             .filter {
                 when (f) {
-                    StockFilter.ALL -> true
-                    StockFilter.LOW -> it.isLowStock()
-                    StockFilter.EXPIRING -> it.expiryState().let { s -> s == ExpiryState.SOON || s == ExpiryState.EXPIRED }
+                    StockFilter.ALL -> !it.discontinued
+                    StockFilter.LOW -> !it.discontinued && it.isLowStock()
+                    StockFilter.EXPIRING -> !it.discontinued && it.currentStock > 0 &&
+                        it.expiryState().let { s -> s == ExpiryState.SOON || s == ExpiryState.EXPIRED }
+                    StockFilter.DISCONTINUED -> it.discontinued
                 }
             }
-            .sortedBy { it.name.lowercase() }
-            .toList()
+        if (f == StockFilter.EXPIRING) {
+            filtered.sortedWith(
+                compareBy<InventoryItem>(
+                    {
+                        when {
+                            it.expiryState() == ExpiryState.EXPIRED && it.currentStock > 0 -> 0
+                            it.expiryState() == ExpiryState.EXPIRED -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.expiryDate.ifBlank { "9999-12-31" } },
+                    { it.name.lowercase() },
+                )
+            ).toList()
+        } else {
+            filtered.sortedBy { it.name.lowercase() }.toList()
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // ---- Scan routing / sheets ---------------------------------------------------
     val sheet = MutableStateFlow<SheetRequest?>(null)
     val unknownCode = MutableStateFlow<String?>(null)
     val pendingBarcode = MutableStateFlow<String?>(null)
+    val pendingSmartScan = MutableStateFlow<SmartScanDraft?>(null)
 
     // ---- One-off messages for the snackbar ---------------------------------------
     private val eventChannel = Channel<String>(Channel.BUFFERED)
@@ -224,6 +277,17 @@ class InventoryViewModel(
                     _loaded.value = true
                     _syncError.value = null
                 }
+        }
+
+        viewModelScope.launch {
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _batches.value = emptyList()
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeBatches(clinicId)
+                }
+                .catch { handleFlowError(it) }
+                .collect { _batches.value = it }
         }
 
         viewModelScope.launch {
@@ -599,16 +663,36 @@ class InventoryViewModel(
         viewModelScope.launch {
             val code = raw.trim()
             val item = findByCode(code)
-            if (item != null) sheet.value = SheetRequest(item, TxType.OUT) else unknownCode.value = code
+            if (item != null) {
+                val initialType = if (item.expiryState() == ExpiryState.EXPIRED && item.currentStock > 0) {
+                    TxType.DISPOSED
+                } else {
+                    TxType.OUT
+                }
+                sheet.value = SheetRequest(item, initialType)
+            } else {
+                unknownCode.value = code
+            }
         }
     }
 
     private suspend fun findByCode(code: String): InventoryItem? {
         val clinicId = _selectedClinicId.value ?: return null
         val candidates = candidateCodes(code)
+        // 1. Check product barcode first (handles GS1 DataMatrix / GTIN-14 / EAN-13 / UPC-A)
+        for (c in candidates) {
+            _items.value.firstOrNull { item ->
+                item.barcode.isNotBlank() && (
+                    item.barcode.equals(c, ignoreCase = true) ||
+                        candidateCodes(item.barcode).any { it.equals(c, ignoreCase = true) }
+                    )
+            }?.let { return it }
+        }
+        // 2. Check Central Store itemCode
         for (c in candidates) {
             _items.value.firstOrNull { it.itemCode.equals(c, ignoreCase = true) }?.let { return it }
         }
+        // 3. Fallback direct Firestore lookup by itemCode document ID
         for (c in candidates) {
             val remote = try { repo.getItem(clinicId, c) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             if (remote != null) return remote
@@ -616,9 +700,73 @@ class InventoryViewModel(
         return null
     }
 
+    fun findBarcodeConflict(barcode: String, excludeItemId: String? = null): InventoryItem? {
+        val clean = barcode.trim()
+        if (clean.isEmpty()) return null
+        val targets = candidateCodes(clean)
+        return _items.value.firstOrNull { item ->
+            item.id != excludeItemId && item.barcode.isNotBlank() && targets.any { t ->
+                item.barcode.equals(t, ignoreCase = true) ||
+                    candidateCodes(item.barcode).any { it.equals(t, ignoreCase = true) }
+            }
+        }
+    }
+
+    fun linkBarcodeToItem(item: InventoryItem, rawBarcode: String, onResult: (String?) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        val cleaned = rawBarcode.trim().take(128)
+        if (cleaned.isEmpty()) return onResult("Barcode cannot be empty.")
+        findBarcodeConflict(cleaned, excludeItemId = item.id)?.let { conflict ->
+            return onResult("Barcode $cleaned is already assigned to ${conflict.name} (${conflict.itemCode}).")
+        }
+        viewModelScope.launch {
+            repo.updateItemBarcode(clinicId, item.id, cleaned)
+                .onSuccess {
+                    unknownCode.value = null
+                    val updatedItem = item.copy(barcode = cleaned)
+                    val initialType = if (updatedItem.expiryState() == ExpiryState.EXPIRED && updatedItem.currentStock > 0) {
+                        TxType.DISPOSED
+                    } else {
+                        TxType.OUT
+                    }
+                    sheet.value = SheetRequest(updatedItem, initialType)
+                    eventChannel.send("Linked barcode $cleaned to ${item.name}.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not link barcode.") }
+        }
+    }
+
     fun setPendingBarcode(code: String) { pendingBarcode.value = code.trim() }
     fun consumePendingBarcode() { pendingBarcode.value = null }
+    fun setPendingSmartScan(draft: SmartScanDraft) { pendingSmartScan.value = draft }
+    fun consumePendingSmartScan() { pendingSmartScan.value = null }
     fun openSheet(item: InventoryItem, type: String) { sheet.value = SheetRequest(item, type) }
+    fun openSheetWithSmartScan(item: InventoryItem, draft: SmartScanDraft) {
+        sheet.value = SheetRequest(
+            item = item,
+            type = TxType.IN,
+            prefillQty = draft.quantity,
+            prefillBatch = draft.batchNumber,
+            prefillMfgDate = draft.mfgDate,
+            prefillExpiryDate = draft.expiryDate.ifBlank { draft.bestBeforeDate },
+            prefillBestBeforeDate = draft.bestBeforeDate,
+            prefillVersion = System.nanoTime(),
+        )
+    }
+    fun applySmartScanToOpenSheet(draft: SmartScanDraft) {
+        val current = sheet.value ?: return
+        val scannedExpiry = draft.expiryDate.ifBlank { draft.bestBeforeDate }
+        sheet.value = current.copy(
+            type = TxType.IN,
+            prefillQty = draft.quantity.takeIf { it > 1 } ?: current.prefillQty,
+            prefillBatch = draft.batchNumber.ifBlank { current.prefillBatch },
+            prefillMfgDate = draft.mfgDate.ifBlank { current.prefillMfgDate },
+            prefillExpiryDate = scannedExpiry.ifBlank { current.prefillExpiryDate },
+            prefillBestBeforeDate = draft.bestBeforeDate.ifBlank { current.prefillBestBeforeDate },
+            prefillVersion = System.nanoTime(),
+        )
+    }
     fun closeSheet() { sheet.value = null }
     fun dismissUnknown() { unknownCode.value = null }
 
@@ -639,32 +787,90 @@ class InventoryViewModel(
                 wardOrSupplier = form.wardOrSupplier,
                 notes = form.notes,
                 newBatch = form.batch,
+                newExpiryDate = form.newExpiryDate,
+                preferredBatchId = form.preferredBatchId,
+                newMfgDate = form.newMfgDate,
+                newBestBeforeDate = form.newBestBeforeDate,
             ).onSuccess { newStock ->
                 prefs.edit().putString("staff", resolvedStaff).apply()
                 sheet.value = null
-                val verb = if (form.type == TxType.OUT) "Stock out" else "Stock in"
-                eventChannel.send("$verb recorded: ${form.quantity} x ${item.name}. $newStock on hand.")
+                val message = when (form.type) {
+                    TxType.DISPOSED -> if (newStock == 0) {
+                        "Disposed ${form.quantity} x ${item.name}. Stock cleared — ready for a new batch."
+                    } else {
+                        "Disposed ${form.quantity} x ${item.name}. $newStock on hand."
+                    }
+                    TxType.OUT -> "Stock out recorded: ${form.quantity} x ${item.name}. $newStock on hand."
+                    else -> "Stock in recorded: ${form.quantity} x ${item.name}. $newStock on hand."
+                }
+                eventChannel.send(message)
                 onResult(null)
             }.onFailure { onResult(it.message ?: "Could not record the movement.") }
         }
     }
 
     // ---- Items ---------------------------------------------------------------------------
-    fun createItem(item: InventoryItem, onResult: (String?) -> Unit) {
+    fun createItem(
+        item: InventoryItem,
+        bestBeforeDate: String = "",
+        dateReceived: String = "",
+        onResult: (String?) -> Unit,
+    ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        findBarcodeConflict(item.barcode)?.let { conflict ->
+            return onResult("Barcode ${item.barcode} is already assigned to ${conflict.name} (${conflict.itemCode}).")
+        }
         viewModelScope.launch {
-            repo.createItem(clinicId, item)
+            val effectiveDateReceived = dateReceived.ifBlank { java.time.LocalDate.now().toString() }
+            repo.createItem(
+                clinicId = clinicId,
+                item = item,
+                bestBeforeDate = bestBeforeDate,
+                dateReceived = effectiveDateReceived,
+            )
                 .onSuccess { eventChannel.send("${item.name} added."); onResult(null) }
                 .onFailure { onResult(it.message) }
         }
     }
 
-    fun updateItem(item: InventoryItem, onResult: (String?) -> Unit) {
+    fun updateItem(
+        item: InventoryItem,
+        includeDiscontinued: Boolean = false,
+        onResult: (String?) -> Unit,
+    ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        findBarcodeConflict(item.barcode, excludeItemId = item.id)?.let { conflict ->
+            return onResult("Barcode ${item.barcode} is already assigned to ${conflict.name} (${conflict.itemCode}).")
+        }
         viewModelScope.launch {
-            repo.updateItem(clinicId, item)
+            repo.updateItem(clinicId, item, includeDiscontinued = includeDiscontinued)
                 .onSuccess { eventChannel.send("${item.name} updated."); onResult(null) }
                 .onFailure { onResult(it.message) }
+        }
+    }
+
+    fun setItemDiscontinued(
+        item: InventoryItem,
+        discontinued: Boolean,
+        onResult: (String?) -> Unit = {},
+    ) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        viewModelScope.launch {
+            repo.updateItemDiscontinued(clinicId, item.id, discontinued)
+                .onSuccess {
+                    val msg = if (discontinued) {
+                        "${item.name} marked as discontinued."
+                    } else {
+                        "${item.name} reactivated in active stock."
+                    }
+                    eventChannel.send(msg)
+                    onResult(null)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Could not update discontinued status."
+                    eventChannel.send(msg)
+                    onResult(msg)
+                }
         }
     }
 

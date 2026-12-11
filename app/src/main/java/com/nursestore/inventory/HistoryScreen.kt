@@ -49,6 +49,7 @@ fun HistoryScreen(vm: InventoryViewModel, padding: PaddingValues) {
         when (tab) {
             1 -> all.filter { it.type == TxType.IN }
             2 -> all.filter { it.type == TxType.OUT }
+            3 -> all.filter { it.type == TxType.DISPOSED }
             else -> all
         }
     }
@@ -59,17 +60,25 @@ fun HistoryScreen(vm: InventoryViewModel, padding: PaddingValues) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(top = padding.calculateTopPadding())) {
         ScreenHeader("History", subtitle = "Every movement, newest first")
         TabRow(selectedTabIndex = tab, containerColor = Palette.Surface, contentColor = Palette.Scrub) {
-            listOf("All", "Stock IN (+)", "Stock OUT (\u2212)").forEachIndexed { i, label ->
-                Tab(selected = tab == i, onClick = { tab = i },
-                    text = { Text(label, style = MaterialTheme.typography.labelLarge) },
-                    selectedContentColor = Palette.Scrub, unselectedContentColor = Palette.Muted)
+            listOf("All", "IN (+)", "OUT (\u2212)", "Disposed").forEachIndexed { i, label ->
+                Tab(
+                    selected = tab == i,
+                    onClick = { tab = i },
+                    text = { Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1) },
+                    selectedContentColor = Palette.Scrub,
+                    unselectedContentColor = Palette.Muted,
+                )
             }
         }
         HorizontalDivider(color = Palette.Rule)
 
         if (shown.isEmpty()) {
-            Text("No movements yet. Record stock in or out from the Stock tab.",
-                color = Palette.Muted, modifier = Modifier.padding(20.dp))
+            val emptyMessage = if (tab == 3) {
+                "No disposed items recorded yet."
+            } else {
+                "No movements yet. Record stock in, out, or disposal from the Stock tab."
+            }
+            Text(emptyMessage, color = Palette.Muted, modifier = Modifier.padding(20.dp))
         }
 
         LazyColumn(contentPadding = PaddingValues(bottom = padding.calculateBottomPadding())) {
@@ -84,29 +93,47 @@ fun HistoryScreen(vm: InventoryViewModel, padding: PaddingValues) {
                 items(list.size, key = { list[it].id }) { i ->
                     val t = list[i]
                     val isIn = t.type == TxType.IN
+                    val isDisposed = t.type == TxType.DISPOSED
+                    val qtyColor = when {
+                        isIn -> Palette.Ok
+                        isDisposed -> Palette.Warn
+                        else -> Palette.Low
+                    }
                     Column(Modifier.fillMaxWidth().background(Palette.Surface)) {
                         Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
                             Text(t.dateTime().format(timeFmt), style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted, modifier = Modifier.width(46.dp).padding(top = 2.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(t.itemName, style = MaterialTheme.typography.titleSmall)
+                                Text(t.itemName, style = MaterialTheme.typography.titleSmall, color = Palette.Ink)
                                 val who = if (t.staffRole.isNotBlank()) {
                                     "${t.staffName} · ${if (t.staffRole == UserRole.ADMIN) "Admin" else "Staff"}"
                                 } else t.staffName
                                 Text(who, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                                 if (t.wardOrSupplier.isNotBlank()) {
-                                    Text(if (isIn) "From ${t.wardOrSupplier}" else "To ${t.wardOrSupplier}",
-                                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                                    val destination = when {
+                                        isIn -> "From ${t.wardOrSupplier}"
+                                        isDisposed -> "Method: ${t.wardOrSupplier}"
+                                        else -> "To ${t.wardOrSupplier}"
+                                    }
+                                    Text(destination, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                                 }
                                 if (t.notes.isNotBlank()) {
                                     Text(t.notes, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 2)
                                 }
                             }
-                            Text(
-                                (if (isIn) "+" else "\u2212") + t.quantity, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                                color = if (isIn) Palette.Ok else Palette.Low, textAlign = TextAlign.End,
-                                style = MaterialTheme.typography.titleLarge,
-                            )
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    (if (isIn) "+" else "\u2212") + t.quantity,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = qtyColor,
+                                    textAlign = TextAlign.End,
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                if (isDisposed) {
+                                    StatusTag("Disposed", Palette.Warn, Palette.WarnTint)
+                                }
+                            }
                         }
                         HorizontalDivider(color = Palette.Rule)
                     }
