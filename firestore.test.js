@@ -1006,6 +1006,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
 
   const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
   const dbNurseA = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbNurseB = testEnv.authenticatedContext(NURSE_B).firestore();
   const clinicRefA = dbNurseA.collection("clinics").doc(CLINIC_A);
   const adminClinicRef = dbAdmin.collection("clinics").doc(CLINIC_A);
 
@@ -1080,6 +1081,20 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
   });
   await assertFails(spoofOtherStaff.commit());
+
+  // A valid Google member cannot move stock until a server-issued PIN session exists.
+  const noSessionBatch = dbNurseB.batch();
+  noSessionBatch.update(dbNurseB.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 49, batchRevision: 1, lastStockOperationId: "no_session_1", lastUpdated: t1,
+  });
+  noSessionBatch.set(dbNurseB.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("no_session_1"), {
+    operationId: "no_session_1", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 49,
+    quantityChanged: -1, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_B,
+    staffName: "Nurse B", staffUserId: "nurse_b_doc", staffRole: "STAFF", reason: "No PIN session",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  await assertFails(noSessionBatch.commit());
 
   // Staff cannot mismatch stock_transactions.staffRole vs inventory_audit_logs.staffRole
   const mismatchTxBatch = dbNurseA.batch();
