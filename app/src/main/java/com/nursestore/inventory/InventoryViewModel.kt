@@ -532,7 +532,7 @@ class InventoryViewModel(
     fun selectClinic(clinicId: String, preserveNewSession: Boolean = false) {
         val previousClinicId = _selectedClinicId.value
         val sessionsToRevoke = buildSet {
-            previousClinicId?.takeIf { it.isNotBlank() }?.let(::add)
+            previousClinicId?.takeIf { it.isNotBlank() }?.let { add(it) }
             if (!preserveNewSession) add(clinicId)
         }
         _sessionInitializationComplete.value = false
