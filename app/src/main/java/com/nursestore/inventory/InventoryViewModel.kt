@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class StockFilter { ALL, LOW, EXPIRING, DISCONTINUED }
-enum class ExportKind { INVENTORY, TRANSACTIONS, TEMPLATE }
+enum class ExportKind { INVENTORY, TRANSACTIONS, AUDIT, TEMPLATE }
 
 data class Summary(
     val total: Int = 0,
@@ -108,6 +108,9 @@ class InventoryViewModel(
 
     private val _transactions = MutableStateFlow<List<StockTransaction>>(emptyList())
     val transactions: StateFlow<List<StockTransaction>> = _transactions.asStateFlow()
+
+    private val _auditLogs = MutableStateFlow<List<InventoryAuditLog>>(emptyList())
+    val auditLogs: StateFlow<List<InventoryAuditLog>> = _auditLogs.asStateFlow()
 
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
@@ -299,6 +302,17 @@ class InventoryViewModel(
                 }
                 .catch { handleFlowError(it) }
                 .collect { _transactions.value = it }
+        }
+
+        viewModelScope.launch {
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _auditLogs.value = emptyList()
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeAuditLogs(clinicId)
+                }
+                .catch { handleFlowError(it) }
+                .collect { _auditLogs.value = it }
         }
 
         // Observe clinic deletion alerts for this signed-in Google account across all clinics.
@@ -891,6 +905,7 @@ class InventoryViewModel(
                 val text = when (kind) {
                     ExportKind.INVENTORY -> CsvHelper.inventoryCsv(_items.value)
                     ExportKind.TRANSACTIONS -> CsvHelper.transactionsCsv(repo.allTransactions(clinicId))
+                    ExportKind.AUDIT -> CsvHelper.auditCsv(_auditLogs.value)
                     ExportKind.TEMPLATE -> CsvHelper.template()
                 }
                 onReady(text)
