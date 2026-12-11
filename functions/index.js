@@ -82,13 +82,11 @@ async function resetAttempts(ref) {
 async function eligibleUsers(clinicId, uid, isClinicAdmin) {
   const snap = await db.collection(`clinics/${clinicId}/store_users`)
     .where("memberUids", "array-contains", uid).get();
-  return snap.docs.filter((doc) => {
-    const user = doc.data();
-    if (user.active !== true) return false;
-    if (isClinicAdmin) return true;
-    return user.acceptedByUid === uid ||
-      (user.acceptedByUid === "" && user.role === "STAFF");
-  });
+  const active = snap.docs.filter((doc) => doc.get("active") === true);
+  if (isClinicAdmin) return active;
+  const personal = active.filter((doc) => doc.get("acceptedByUid") === uid);
+  if (personal.length > 0) return personal;
+  return active.filter((doc) => doc.get("acceptedByUid") === "" && doc.get("role") === "STAFF");
 }
 
 async function verifyOne(clinicId, userDoc, pin) {
