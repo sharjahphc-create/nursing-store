@@ -1018,6 +1018,12 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
   await assertFails(adminClinicRef.collection("store_user_credentials").doc("rogue").set({
     algorithm: "scrypt", salt: "not-for-client", hash: "not-for-client",
   }));
+  await assertFails(adminClinicRef.collection("store_users").doc("legacy_hash_write").set({
+    name: "Legacy Hash Write", role: "STAFF", pinHash: "e".repeat(64), active: true,
+    clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
+    inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
+    createdAt: new Date(), updatedAt: new Date(),
+  }));
 
   // 2. Role & staffUserId integrity on stock_transactions / inventory_audit_logs:
   const t1 = new Date(Date.now() - 1000);
