@@ -159,6 +159,7 @@ data class StockTransaction(
     val itemCode: String = "",
     val itemName: String = "",
     val type: String = TxType.OUT,
+    val auditOperationId: String = "",
     val quantity: Int = 0,
     val staffName: String = "",
     val staffUserId: String = "",
