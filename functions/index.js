@@ -291,7 +291,7 @@ exports.migrateLegacyPinCredentials = onCall({ maxInstances: 5, timeoutSeconds: 
       if (typeof legacyHash !== "string" || !/^[a-f0-9]{64}$/i.test(legacyHash)) return false;
       if (freshCredential.exists) {
         tx.update(doc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
-        return false;
+        return true;
       }
       tx.create(credentialRef, {
         algorithm: "legacy-sha256",
