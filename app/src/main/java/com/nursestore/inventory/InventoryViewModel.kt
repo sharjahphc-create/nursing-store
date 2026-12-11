@@ -635,6 +635,10 @@ class InventoryViewModel(
     }
 
     fun lockSession() {
+        val clinicId = _selectedClinicId.value
+        if (!clinicId.isNullOrBlank()) {
+            viewModelScope.launch { repo.revokeStaffSession(clinicId) }
+        }
         sheet.value = null
         unknownCode.value = null
         _activeStoreUser.value = null
