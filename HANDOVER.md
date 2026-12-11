@@ -20,8 +20,8 @@ Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
 
 ## 4. Rollout Gates
 1. Review and test branch; deploy Functions.
-2. Release updated APK to every device; pause clinic creation and all staff profile/PIN changes during migration.
-3. Open each clinic as Admin; the app migrates legacy hashes automatically.
+2. Release updated APK to every device; pause clinic creation, invitation acceptance, and all staff profile/PIN changes during migration.
+3. Open each clinic as Admin and use Users & Invites → Migrate legacy PIN credentials.
 4. Deploy strict Firestore rules, then resume user management.
 5. Verify PIN login, invites, revocation, stock movements, and audit attribution.
 Never migrate before all devices run the updated APK.
