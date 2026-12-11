@@ -215,7 +215,20 @@ service cloud.firestore {
         && data.reason is string && data.reason.size() <= 500
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
-        && data.timestamp is timestamp && data.timestamp <= request.time;
+        && data.timestamp is timestamp && data.timestamp <= request.time
+        && (
+          data.operation == 'ITEM_UPDATED' ||
+          (
+            existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) &&
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.lastStockOperationId == data.operationId &&
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.currentStock == data.itemStockAfter &&
+            (
+              (!exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) && data.itemStockBefore == 0) ||
+              (exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) &&
+                get(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.currentStock == data.itemStockBefore)
+            )
+          )
+        );
     }
 
     function isValidStockTransaction(data, clinicId) {
