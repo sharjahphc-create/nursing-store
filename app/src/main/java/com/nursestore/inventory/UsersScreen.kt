@@ -442,7 +442,6 @@ fun UsersScreen(
         UserPinSheet(
             existing = null,
             isSelf = false,
-            existingUsers = users,
             onDismiss = { showCreateSheet = false },
             onSave = { name, role, pin, _, done ->
                 vm.createStoreUser(name, role, pin) { result ->
@@ -565,7 +564,6 @@ private fun UserPinSheet(
     existing: StoreUser?,
     isSelf: Boolean,
     isLastActiveAdmin: Boolean = false,
-    existingUsers: List<StoreUser>,
     onDismiss: () -> Unit,
     onRegenerateInvite: (((String?) -> Unit) -> Unit)? = null,
     onSave: (name: String, role: String, pin: String, active: Boolean, done: (String?) -> Unit) -> Unit,
@@ -581,13 +579,8 @@ private fun UserPinSheet(
     val pinValid = if (isEdit && pin.isBlank()) true else (pin.length == 6 && pin.all(Char::isDigit))
     val valid = name.isNotBlank() && pinValid && !busy
 
-    fun generateUniquePin(): String {
-        repeat(50) {
-            val candidate = "%06d".format(Random.nextInt(100000, 1000000))
-            return candidate
-        }
-        return "%06d".format(Random.nextInt(100000, 1000000))
-    }
+    fun generateUniquePin(): String =
+        "%06d".format(Random.nextInt(100000, 1000000))
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
