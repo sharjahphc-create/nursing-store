@@ -1115,6 +1115,10 @@ class FirestoreRepository(
             runCatching { invitesRef.document(inviteCode).get().await().exists() }.getOrDefault(false)
 
         val targetSnap = usersRef(clinicId).document(userId).get().await()
+        require(targetSnap.exists()) { "Staff profile not found." }
+        if (active && targetSnap.getBoolean("active") != true && cleanNewPin == null) {
+            throw InventoryException("Assign a new PIN before reactivating this staff profile.")
+        }
         val revokedUid = targetSnap.getString("acceptedByUid").orEmpty()
         if (!active || role != targetSnap.getString("role")) {
             revokeStaffUserSessions(clinicId, userId)
