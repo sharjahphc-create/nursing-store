@@ -240,7 +240,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'itemId', 'itemCode', 'itemName', 'type', 'quantity',
           'staffName', 'staffUserId', 'staffRole', 'wardOrSupplier',
-          'clinicId', 'memberUids', 'timestamp', 'notes'
+          'auditOperationId', 'clinicId', 'memberUids', 'timestamp', 'notes'
         ])
         && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
@@ -251,6 +251,7 @@ service cloud.firestore {
         && data.staffUserId is string && data.staffUserId.size() <= 128
         && data.staffRole in ['ADMIN', 'STAFF', '']
         && data.wardOrSupplier is string && data.wardOrSupplier.size() <= 120
+        && (!('auditOperationId' in data) || (data.auditOperationId is string && data.auditOperationId.size() <= 128))
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
         && data.timestamp is timestamp && data.timestamp <= request.time
@@ -594,7 +595,14 @@ service cloud.firestore {
           && isValidId(txId)
           && isClinicMember(clinicId)
           && isValidStockTransaction(incoming(), clinicId)
-          && request.auth.uid in incoming().memberUids;
+          && request.auth.uid in incoming().memberUids
+          && incoming().auditOperationId is string
+          && isValidId(incoming().auditOperationId)
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId))
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operationId == incoming().auditOperationId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.itemId == incoming().itemId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.actorFirebaseUid == request.auth.uid;
         allow update: if isSignedIn()
           && isClinicAdmin(clinicId)
           && isValidId(txId)
