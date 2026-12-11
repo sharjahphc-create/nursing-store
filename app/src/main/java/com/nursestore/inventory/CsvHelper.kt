@@ -88,7 +88,7 @@ object CsvHelper {
     fun auditCsv(list: List<InventoryAuditLog>): String {
         val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
         return buildString {
-            append(BOM).append("timestamp,operation,itemCode,itemName,stockBefore,stockAfter,quantityChanged,actorFirebaseUid,staffName,staffUserId,reason,batchMovements\\r\\n")
+            append(BOM).append("timestamp,operation,itemCode,itemName,stockBefore,stockAfter,quantityChanged,actorFirebaseUid,staffName,staffUserId,reason,batchMovements\r\n")
             list.sortedByDescending { it.timestamp?.toDate()?.time ?: 0L }.forEach { audit ->
                 val ts = audit.timestamp?.toDate()?.toInstant()?.atZone(ZoneId.systemDefault())?.format(fmt) ?: ""
                 val batches = audit.batchMovements.joinToString("; ") { movement ->
@@ -102,7 +102,7 @@ object CsvHelper {
                     audit.itemStockBefore, audit.itemStockAfter, audit.quantityChanged,
                     audit.actorFirebaseUid, audit.staffName, audit.staffUserId,
                     audit.reason, batches,
-                )).append("\\r\\n")
+                )).append("\r\n")
             }
         }
     }
