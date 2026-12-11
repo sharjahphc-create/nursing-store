@@ -19,12 +19,12 @@ Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
 - Branch tests/builds have not yet run.
 
 ## 4. Rollout Gates
-1. Review and test branch.
-2. Deploy Functions and release updated APK to all devices.
-3. Deploy strict Firestore rules.
-4. Open each clinic as Admin to migrate legacy hashes.
+1. Review and test branch; deploy Functions.
+2. Release updated APK to every device; pause clinic/staff creation during migration.
+3. Open each clinic as Admin; the app migrates legacy hashes automatically.
+4. Deploy strict Firestore rules, then resume user management.
 5. Verify PIN login, invites, revocation, stock movements, and audit attribution.
-Do not migrate production credentials before all devices have the updated APK.
+Never migrate before all devices run the updated APK.
 
 ## 5. Commands
 - `./gradlew assembleDebug`
