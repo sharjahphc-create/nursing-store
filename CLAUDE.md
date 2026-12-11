@@ -1,0 +1,1 @@
+Read @./HANDOVER.md before doing anything. Don't rewrite existing code unless asked. Tell me which files you'll change first. After finishing any task, update HANDOVER.md (done, next, decisions, bugs) in under 300 words.
