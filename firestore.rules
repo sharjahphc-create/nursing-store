@@ -476,7 +476,9 @@ service cloud.firestore {
           && isValidInventoryItem(incoming(), clinicId)
           && request.auth.uid in incoming().memberUids
           && incoming().lastStockOperationId is string
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
           && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operationId == incoming().lastStockOperationId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemId == itemId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.actorFirebaseUid == request.auth.uid;
         allow update: if isSignedIn()
@@ -490,7 +492,9 @@ service cloud.firestore {
             (
               incoming().lastStockOperationId is string
               && incoming().lastStockOperationId != existing().get('lastStockOperationId', '')
+              && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
               && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operationId == incoming().lastStockOperationId
               && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemId == itemId
               && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.actorFirebaseUid == request.auth.uid
             )
@@ -526,7 +530,9 @@ service cloud.firestore {
           && isClinicMember(clinicId)
           && isValidInventoryBatch(incoming(), clinicId)
           && request.auth.uid in incoming().memberUids
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
           && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operationId == incoming().lastOperationId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid;
         allow update: if isSignedIn()
@@ -543,7 +549,9 @@ service cloud.firestore {
           ]) && (
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']) ||
             (incoming().lastOperationId is string && incoming().lastOperationId != existing().get('lastOperationId', '') &&
+             !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)) &&
              existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)) &&
+             getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operationId == incoming().lastOperationId &&
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId &&
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid)
           );
