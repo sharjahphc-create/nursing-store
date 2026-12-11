@@ -46,6 +46,9 @@ class FirestoreRepository(
     private fun batchesRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_batches")
     private fun txRef(clinicId: String) = clinicDoc(clinicId).collection("stock_transactions")
     private fun auditRef(clinicId: String) = clinicDoc(clinicId).collection("inventory_audit_logs")
+    private fun authenticatedActorName(): String = auth.currentUser?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        ?: auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+        ?: "Authenticated user"
     private fun usersRef(clinicId: String) = clinicDoc(clinicId).collection("store_users")
     private fun membersRef(clinicId: String) = clinicDoc(clinicId).collection("members")
 
@@ -1031,7 +1034,7 @@ class FirestoreRepository(
                     "quantityChanged" to initialQty,
                     "oldValues" to emptyMap<String, Any>(),
                     "newValues" to mapOf("name" to normalizedItem.name, "unitOfMeasure" to normalizedItem.unitOfMeasure),
-                    "actorFirebaseUid" to requireUserId(), "staffName" to "Authenticated user",
+                    "actorFirebaseUid" to requireUserId(), "staffName" to authenticatedActorName().take(100),
                     "staffUserId" to "", "staffRole" to "",
                     "reason" to "Item created", "clinicId" to clinicId, "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
@@ -1107,7 +1110,7 @@ class FirestoreRepository(
                     "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "quantityChanged" to 0, "oldValues" to oldValues, "newValues" to newValues,
-                    "actorFirebaseUid" to actorUid, "staffName" to "Authenticated user",
+                    "actorFirebaseUid" to actorUid, "staffName" to authenticatedActorName().take(100),
                     "staffUserId" to "", "staffRole" to "", "reason" to "Item details updated",
                     "clinicId" to clinicId, "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
