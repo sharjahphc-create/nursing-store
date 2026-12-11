@@ -6,7 +6,7 @@ Clinic inventory with FEFO batches, Smart Scan, audit history, forecasts, CSV, a
 ## 2. Verified on Main
 - Membership docs are the clinic access authority; per-user pointers support discovery.
 - Staff reads are restricted; audit records enforce staff identity/role parity.
-- Main verification: emulator tests, Android unit tests, build, and rules deployment complete.
+- Main verification: emulator tests, Android unit tests, build, and rules deployment passed.
 
 ## 3. PIN Security Branch
 Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
