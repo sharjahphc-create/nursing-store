@@ -38,6 +38,62 @@ beforeEach(async () => {
   if (testEnv) await testEnv.clearFirestore();
 });
 
+test("Revoked clinic members cannot read records through stale memberUids arrays", async () => {
+  const now = new Date(Date.now() - 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const clinic = db.collection("clinics").doc(CLINIC_A);
+
+    // The clinic and historical documents deliberately retain NURSE_A in their
+    // denormalized arrays, but the authoritative membership document is gone.
+    await clinic.set({
+      name: "Clinic A",
+      joinCode: CODE_A,
+      ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await clinic.collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
+    });
+    await clinic.collection("store_users").doc("staff_1").set({
+      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_1, active: true,
+      clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
+      inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+    await clinic.collection("inventory_items").doc("item_1").set({
+      memberUids: [ADMIN_A, NURSE_A], clinicId: CLINIC_A,
+    });
+    await clinic.collection("stock_transactions").doc("tx_old").set({
+      memberUids: [ADMIN_A, NURSE_A], clinicId: CLINIC_A,
+    });
+  });
+
+  const revokedDb = testEnv.authenticatedContext(NURSE_A).firestore();
+  await assertFails(revokedDb.collection("clinics").doc(CLINIC_A).get());
+  await assertFails(
+    revokedDb.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("item_1").get()
+  );
+  await assertFails(
+    revokedDb.collection("clinics").doc(CLINIC_A).collection("store_users")
+      .where("memberUids", "array-contains", NURSE_A).get()
+  );
+  await assertFails(
+    revokedDb.collection("clinics").doc(CLINIC_A).collection("stock_transactions")
+      .where("memberUids", "array-contains", NURSE_A).get()
+  );
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_A).firestore();
+  await assertSucceeds(adminDb.collection("clinics").doc(CLINIC_A).get());
+  await assertSucceeds(
+    adminDb.collection("clinics").doc(CLINIC_A).collection("store_users")
+      .where("memberUids", "array-contains", ADMIN_A).get()
+  );
+});
+
 test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN users", async () => {
   const now = new Date(Date.now() - 1000);
   const dbA = testEnv.authenticatedContext(ADMIN_A).firestore();
