@@ -1015,6 +1015,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
   await assertFails(clinicRefA.collection("store_user_credentials").doc("nurse_a_doc").get());
   await assertFails(clinicRefA.collection("store_user_credentials").get());
   await assertFails(adminClinicRef.collection("store_user_credentials").doc("nurse_a_doc").get());
+  await assertFails(adminClinicRef.collection("store_user_credentials").get());
   await assertFails(adminClinicRef.collection("store_user_credentials").doc("rogue").set({
     algorithm: "scrypt", salt: "not-for-client", hash: "not-for-client",
   }));
