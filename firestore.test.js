@@ -7,7 +7,7 @@ const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project"; // Firestore rules emulator project
 const ADMIN_A = "admin_a_uid";
 const ADMIN_B = "admin_b_uid";
 const NURSE_A = "nurse_a_uid";
