@@ -1,0 +1,229 @@
+const crypto = require("node:crypto");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { initializeApp } = require("firebase-admin/app");
+const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { isValidPin, legacySha256, hashPin, verifyCredential } = require("./pinSecurity");
+
+initializeApp();
+const db = getFirestore();
+
+const WINDOW_MS = 15 * 60 * 1000;
+const MAX_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+function requireAuth(request) {
+  if (!request.auth || !request.auth.uid) {
+    throw new HttpsError("unauthenticated", "Sign in with Google before entering your staff PIN.");
+  }
+  return request.auth.uid;
+}
+
+function requireClinicId(value) {
+  if (typeof value !== "string" || !SAFE_ID.test(value)) {
+    throw new HttpsError("invalid-argument", "Invalid clinic.");
+  }
+  return value;
+}
+
+async function getMembership(clinicId, uid) {
+  const ref = db.doc(`clinics/${clinicId}/members/${uid}`);
+  const snap = await ref.get();
+  if (!snap.exists || snap.get("uid") !== uid || !["ADMIN", "STAFF"].includes(snap.get("role"))) {
+    throw new HttpsError("permission-denied", "You are not an active member of this clinic.");
+  }
+  return { ref, role: snap.get("role") };
+}
+
+function attemptDocId(uid, clinicId) {
+  return crypto.createHash("sha256").update(`${uid}:${clinicId}`).digest("hex");
+}
+
+async function consumeAttempt(uid, clinicId) {
+  const ref = db.doc(`pin_auth_attempts/${attemptDocId(uid, clinicId)}`);
+  const now = Date.now();
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : {};
+    const lockedUntil = data.lockedUntil && data.lockedUntil.toMillis
+      ? data.lockedUntil.toMillis() : 0;
+    if (lockedUntil > now) {
+      throw new HttpsError("resource-exhausted", "Too many incorrect PIN attempts. Try again later.");
+    }
+    const started = data.windowStartedAt && data.windowStartedAt.toMillis
+      ? data.windowStartedAt.toMillis() : 0;
+    const inWindow = started > 0 && now - started < WINDOW_MS;
+    const attempts = inWindow ? (Number(data.attempts) || 0) : 0;
+    const nextAttempts = attempts + 1;
+    const updates = {
+      attempts: nextAttempts,
+      windowStartedAt: Timestamp.fromMillis(inWindow ? started : now),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (nextAttempts >= MAX_ATTEMPTS) {
+      updates.lockedUntil = Timestamp.fromMillis(now + LOCKOUT_MS);
+    } else {
+      updates.lockedUntil = FieldValue.delete();
+    }
+    tx.set(ref, updates, { merge: true });
+    return ref;
+  });
+}
+
+async function resetAttempts(ref) {
+  await ref.set({
+    attempts: 0,
+    windowStartedAt: FieldValue.serverTimestamp(),
+    lockedUntil: FieldValue.delete(),
+    updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+}
+
+async function eligibleUsers(clinicId, uid) {
+  const snap = await db.collection(`clinics/${clinicId}/store_users`)
+    .where("memberUids", "array-contains", uid).get();
+  return snap.docs.filter((doc) => {
+    const user = doc.data();
+    if (user.active !== true) return false;
+    return user.acceptedByUid === uid ||
+      (user.acceptedByUid === "" && user.role === "STAFF");
+  });
+}
+
+async function verifyOne(clinicId, userDoc, pin) {
+  const credentialRef = db.doc(`clinics/${clinicId}/store_user_credentials/${userDoc.id}`);
+  const credentialSnap = await credentialRef.get();
+  if (credentialSnap.exists) {
+    const credential = credentialSnap.data();
+    const valid = await verifyCredential(pin, credential);
+    if (!valid) return false;
+    if (credential.algorithm === "legacy-sha256") {
+      const upgraded = await hashPin(pin);
+      await credentialRef.set(upgraded);
+    }
+    return true;
+  }
+
+  // Transitional path: move a legacy profile hash into the restricted collection
+  // and immediately upgrade it to scrypt after a successful PIN verification.
+  const oldHash = userDoc.get("pinHash");
+  if (typeof oldHash !== "string" || oldHash.length !== 64 ||
+      legacySha256(pin) !== oldHash.toLowerCase()) return false;
+  const upgraded = await hashPin(pin);
+  await db.runTransaction(async (tx) => {
+    const [freshUser, freshCredential] = await Promise.all([
+      tx.get(userDoc.ref), tx.get(credentialRef),
+    ]);
+    if (freshCredential.exists) return;
+    if (!freshUser.exists || freshUser.get("pinHash") !== oldHash || freshUser.get("active") !== true) {
+      throw new HttpsError("aborted", "Staff PIN changed. Please try again.");
+    }
+    tx.set(credentialRef, upgraded);
+    tx.update(userDoc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+  });
+  return true;
+}
+
+exports.verifyStaffPin = onCall({ maxInstances: 20 }, async (request) => {
+  const uid = requireAuth(request);
+  const clinicId = requireClinicId(request.data && request.data.clinicId);
+  const pin = request.data && request.data.pin;
+  if (!isValidPin(pin)) throw new HttpsError("invalid-argument", "Enter a valid six-digit PIN.");
+  await getMembership(clinicId, uid);
+  const attemptRef = await consumeAttempt(uid, clinicId);
+
+  const candidates = await eligibleUsers(clinicId, uid);
+  const matches = [];
+  for (const doc of candidates) {
+    if (await verifyOne(clinicId, doc, pin)) matches.push(doc);
+  }
+  if (matches.length > 1) {
+    throw new HttpsError("failed-precondition", "Duplicate staff PINs detected. Ask an Admin to reset the PIN.");
+  }
+  if (matches.length === 0) {
+    throw new HttpsError("permission-denied", "PIN not recognized.");
+  }
+  await resetAttempts(attemptRef);
+  const user = matches[0].data();
+  return {
+    storeUserId: matches[0].id,
+    name: user.name,
+    role: user.role,
+    active: user.active === true,
+  };
+});
+
+exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
+  const uid = requireAuth(request);
+  const clinicId = requireClinicId(request.data && request.data.clinicId);
+  const storeUserId = request.data && request.data.storeUserId;
+  const pin = request.data && request.data.pin;
+  if (typeof storeUserId !== "string" || !SAFE_ID.test(storeUserId)) {
+    throw new HttpsError("invalid-argument", "Invalid staff profile.");
+  }
+  if (!isValidPin(pin)) throw new HttpsError("invalid-argument", "PIN must contain exactly six digits.");
+  const membership = await getMembership(clinicId, uid);
+  if (membership.role !== "ADMIN") throw new HttpsError("permission-denied", "Only a clinic Admin can change staff PINs.");
+
+  const userRef = db.doc(`clinics/${clinicId}/store_users/${storeUserId}`);
+  const userSnap = await userRef.get();
+  if (!userSnap.exists || !Array.isArray(userSnap.get("memberUids")) ||
+      !userSnap.get("memberUids").includes(uid)) {
+    throw new HttpsError("not-found", "Staff profile not found.");
+  }
+
+  const users = await db.collection(`clinics/${clinicId}/store_users`)
+    .where("memberUids", "array-contains", uid).get();
+  for (const other of users.docs) {
+    if (other.id === storeUserId || other.get("active") !== true) continue;
+    const cred = await db.doc(`clinics/${clinicId}/store_user_credentials/${other.id}`).get();
+    if (cred.exists && await verifyCredential(pin, cred.data())) {
+      throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
+    }
+    const oldHash = other.get("pinHash");
+    if (!cred.exists && typeof oldHash === "string" && legacySha256(pin) === oldHash.toLowerCase()) {
+      throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
+    }
+  }
+
+  const credential = await hashPin(pin);
+  const batch = db.batch();
+  batch.set(db.doc(`clinics/${clinicId}/store_user_credentials/${storeUserId}`), credential);
+  batch.update(userRef, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+  await batch.commit();
+  return { success: true };
+});
+
+exports.migrateLegacyPinCredentials = onCall({ maxInstances: 5 }, async (request) => {
+  const uid = requireAuth(request);
+  const clinicId = requireClinicId(request.data && request.data.clinicId);
+  const membership = await getMembership(clinicId, uid);
+  if (membership.role !== "ADMIN") throw new HttpsError("permission-denied", "Only a clinic Admin can migrate credentials.");
+
+  const users = await db.collection(`clinics/${clinicId}/store_users`).get();
+  let migrated = 0;
+  let batch = db.batch();
+  let writes = 0;
+  for (const doc of users.docs) {
+    const legacyHash = doc.get("pinHash");
+    if (typeof legacyHash !== "string" || !/^[a-f0-9]{64}$/i.test(legacyHash)) continue;
+    const credentialRef = db.doc(`clinics/${clinicId}/store_user_credentials/${doc.id}`);
+    const existing = await credentialRef.get();
+    if (existing.exists) continue;
+    batch.set(credentialRef, {
+      algorithm: "legacy-sha256",
+      legacySha256: legacyHash.toLowerCase(),
+      migratedAt: FieldValue.serverTimestamp(),
+    });
+    batch.update(doc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+    migrated++;
+    writes += 2;
+    if (writes >= 450) {
+      await batch.commit();
+      batch = db.batch();
+      writes = 0;
+    }
+  }
+  if (writes > 0) await batch.commit();
+  return { migrated };
+});
