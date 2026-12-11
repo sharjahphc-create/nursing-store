@@ -42,6 +42,7 @@ service cloud.firestore {
     function isValidClinic(data) {
       return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
+        && !('pinHash' in data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -93,17 +94,16 @@ service cloud.firestore {
 
     function isValidStoreUser(data, clinicId) {
       return data.keys().hasAll([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'inviteCode', 'inviteStatus', 'acceptedByUid',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.role in ['ADMIN', 'STAFF']
-        && data.pinHash is string && data.pinHash.size() == 64
         && data.active is bool
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
@@ -525,7 +525,7 @@ service cloud.firestore {
             (
               isClinicAdmin(clinicId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'role', 'pinHash', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
+                'name', 'role', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
               ])
             ) ||
             (
@@ -535,7 +535,6 @@ service cloud.firestore {
               incoming().acceptedByUid == request.auth.uid &&
               incoming().name == existing().name &&
               incoming().role == existing().role &&
-              incoming().pinHash == existing().pinHash &&
               incoming().active == existing().active &&
               incoming().inviteCode == existing().inviteCode &&
               incoming().memberUids.hasAll(existing().memberUids) &&
@@ -548,6 +547,11 @@ service cloud.firestore {
             )
           );
         allow delete: if isClinicAdmin(clinicId) && isValidId(userId);
+      }
+
+      // PIN credential documents are server-only; Admin SDK callable functions bypass these rules.
+      match /store_user_credentials/{credentialId} {
+        allow read, write: if false;
       }
 
       match /inventory_items/{itemId} {
