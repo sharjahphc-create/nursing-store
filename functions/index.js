@@ -81,8 +81,10 @@ async function resetAttempts(ref) {
 }
 
 async function eligibleUsers(clinicId, uid, isClinicAdmin) {
-  const snap = await db.collection(`clinics/${clinicId}/store_users`)
-    .where("memberUids", "array-contains", uid).get();
+  const usersRef = db.collection(`clinics/${clinicId}/store_users`);
+  const snap = isClinicAdmin
+    ? await usersRef.get()
+    : await usersRef.where("memberUids", "array-contains", uid).get();
   const active = snap.docs.filter((doc) => doc.get("active") === true);
   if (isClinicAdmin) return active;
   const personal = active.filter((doc) => doc.get("acceptedByUid") === uid);
@@ -172,8 +174,7 @@ exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
     throw new HttpsError("not-found", "Staff profile not found.");
   }
 
-  const users = await db.collection(`clinics/${clinicId}/store_users`)
-    .where("memberUids", "array-contains", uid).get();
+  const users = await db.collection(`clinics/${clinicId}/store_users`).get();
   for (const other of users.docs) {
     if (other.id === storeUserId || other.get("active") !== true) continue;
     const cred = await db.doc(`clinics/${clinicId}/store_user_credentials/${other.id}`).get();
