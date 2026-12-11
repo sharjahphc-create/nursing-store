@@ -246,7 +246,7 @@ exports.revokeStaffUserSessions = onCall({ maxInstances: 20 }, async (request) =
   const userRef = db.doc(`clinics/${clinicId}/store_users/${storeUserId}`);
   await db.runTransaction(async (tx) => {
     const [freshMembership, user] = await Promise.all([tx.get(membership.ref), tx.get(userRef)]);
-    if (!freshMembership.exists || freshMembership.get("role") !== "ADMIN") {
+    if (!freshMembership.exists || freshMembership.get("uid") !== uid || freshMembership.get("role") !== "ADMIN") {
       throw new HttpsError("permission-denied", "Only an active clinic Admin can revoke staff sessions.");
     }
     if (!user.exists || !Array.isArray(user.get("memberUids")) || !user.get("memberUids").includes(uid)) {
