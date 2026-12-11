@@ -96,6 +96,9 @@ class InventoryViewModel(
     private val _usersLoaded = MutableStateFlow(false)
     val usersLoaded: StateFlow<Boolean> = _usersLoaded.asStateFlow()
 
+    private val _sessionInitializationComplete = MutableStateFlow(false)
+    val sessionInitializationComplete: StateFlow<Boolean> = _sessionInitializationComplete.asStateFlow()
+
     private val _activeStoreUser = MutableStateFlow<StoreUser?>(null)
     val activeStoreUser: StateFlow<StoreUser?> = _activeStoreUser.asStateFlow()
 
@@ -234,8 +237,10 @@ class InventoryViewModel(
     init {
         viewModelScope.launch {
             _selectedClinicId.value?.takeIf { it.isNotBlank() }?.let { savedId ->
+                repo.revokeStaffSession(savedId)
                 repo.ensureUserClinicPointer(savedId)
             }
+            _sessionInitializationComplete.value = true
             repo.observeMyClinics()
                 .catch { handleFlowError(it) }
                 .collect { list ->
