@@ -77,7 +77,6 @@ data class Clinic(
     val joinCode: String = "",
     val ownerUid: String = "",
     val memberUids: List<String> = emptyList(),
-    val lastOperationId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -142,6 +141,7 @@ data class InventoryBatch(
     val dateReceived: String = "",
     val clinicId: String = "",
     val memberUids: List<String> = emptyList(),
+    val lastOperationId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val lastUpdated: Timestamp? = null,
 ) {
