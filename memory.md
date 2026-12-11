@@ -1,0 +1,114 @@
+# memory.md
+
+Read this first at the start of every session. Update it when something important changes.
+
+---
+
+## 0. Rules for every session
+
+- Don't rewrite existing code unless I ask.
+- Tell me which files you will change before you change them.
+- After finishing a task, update sections 7 and 8 of this file (done, next, decisions, bugs) in under 300 words. Give me the **complete updated memory.md** so I can copy and paste it.
+- If the project already has a structure, follow it. Do not reorganize it unless I ask.
+
+## 1. About me
+
+- Beginner in coding. I have no AI or software engineering background.
+- I build Android apps using **Kotlin** and **Jetpack Compose**.
+- I use **GitHub** for my code.
+- I build my APK directly with **GitHub Actions** (no local Android Studio build needed).
+- I care a lot about **professional UI design**.
+
+## 2. How I want you to work with me
+
+- Explain things in simple words. Avoid jargon, or explain it when you use it.
+- Give me **complete files**, not small snippets, so I can copy and paste without guessing where things go.
+- Tell me the **exact file path** for every file (example: `app/src/main/java/com/example/app/MainActivity.kt`).
+- Give me **suggestions and honest feedback**. If my idea is weak, or there is a better way, say so and explain why.
+- If something I ask for could break the build, warn me before I do it.
+- When there is a choice, give me your **recommended option** and a short reason, not a long list.
+- After a change, tell me **what to check** to confirm it worked.
+- If a build fails, I will paste the GitHub Actions error log. Find the real cause and give the fix.
+
+## 3. Tech stack
+
+| Area | Choice |
+|---|---|
+| Language | Kotlin |
+| UI | Jetpack Compose + Material 3 |
+| Architecture | MVVM (ViewModel + StateFlow) |
+| Navigation | Navigation Compose |
+| Build | Gradle (Kotlin DSL, `build.gradle.kts`) |
+| CI/CD | GitHub Actions |
+| Min SDK | 24 (change if needed) |
+| Target SDK | Latest stable |
+
+Rules:
+- If the project was generated with a different structure or library, tell me before changing it. Do not force this stack onto existing code.
+- Use stable library versions. Do not use alpha or beta unless I ask.
+- Keep dependencies in `gradle/libs.versions.toml` (version catalog).
+- Do not add a library unless it is really needed. Tell me why you are adding it.
+
+## 4. GitHub Actions build
+
+- Goal: every push (or manual run) builds an APK I can download from the Actions tab.
+- Workflow file: `.github/workflows/build.yml`
+- Steps: checkout, set up JDK 17, set up Gradle, run `./gradlew assembleDebug`, upload the APK as an artifact.
+- Release builds need a signing keystore stored in **GitHub Secrets**. Never commit keystores or passwords.
+- The `gradlew` file must be committed and executable.
+
+## 5. UI design rules (professional, not "AI-looking")
+
+I want apps that look like they were made by a real design team.
+
+**Do:**
+- Follow Material 3 properly, with a consistent spacing scale (4, 8, 12, 16, 24, 32 dp).
+- Use a **limited color palette**: one primary color, one neutral scale, and one accent at most.
+- Build a clear **typography hierarchy** (title, section header, body, caption).
+- Use real, specific content and labels. No "Lorem ipsum" and no vague text.
+- Support **dark mode** and good contrast.
+- Add proper empty states, loading states, and error states.
+- Use subtle, purposeful animation only.
+- Use Material icons consistently (one icon style).
+- Ask me before changing the theme or color palette. Do not restyle the app on your own.
+
+**Avoid (these make an app look AI-generated):**
+- Purple/blue gradient backgrounds and glowing effects.
+- Emojis used as icons or decoration.
+- Every screen made of the same stack of rounded cards.
+- Too many shadows, heavy borders, and random colors.
+- Generic copy like "Welcome to your journey" or "Unlock your potential".
+- Centered everything, oversized headings, and cramped or uneven spacing.
+
+When you suggest a UI, explain the design reasoning in one or two lines, and give me feedback on my own designs honestly.
+
+## 6. Code standards
+
+- Package structure by feature: `ui/`, `data/`, `domain/` (keep simple for small apps).
+- One composable per file when it is large. Previews (`@Preview`) for main screens.
+- No hardcoded strings or colors in composables. Use `strings.xml` and the theme.
+- Keep functions short and give things clear names.
+- Add comments only where the reason is not obvious.
+
+## 7. Current project
+
+- **App name:** (fill in)
+- **What it does:** (one or two sentences)
+- **Package name:** (example: `com.yourname.appname`)
+- **GitHub repo:** (link)
+- **Status:** (idea / in progress / testing / released)
+
+### Screens
+- (list the screens and what each does)
+
+### Decisions already made
+- (example: "Using Room for local storage")
+
+### Known issues / to do
+- [ ] (item)
+
+## 8. Session log
+
+Add a short line after each work session.
+
+- YYYY-MM-DD: what was done, what is next.
