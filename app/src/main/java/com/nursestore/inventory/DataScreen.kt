@@ -74,6 +74,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var showLowStockChooser by remember { mutableStateOf(false) }
     var showFastMovingChooser by remember { mutableStateOf(false) }
+    var showAnnualForecastSheet by remember { mutableStateOf(false) }
     var showManageStoresSheet by remember { mutableStateOf(false) }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -122,6 +123,15 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                 buttonTag = "export_fast_moving_button",
             ) {
                 showFastMovingChooser = true
+            }
+            HorizontalDivider(color = Palette.Rule)
+            ExportRow(
+                title = "Annual forecast",
+                body = "Next-year demand estimate by store with safety buffer for central store.",
+                action = "Open",
+                buttonTag = "open_annual_forecast_button",
+            ) {
+                showAnnualForecastSheet = true
             }
             HorizontalDivider(color = Palette.Rule)
             ExportRow("Live stock list", "Every item with its current balance.", "Export") {
@@ -282,6 +292,21 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                     saver.launch(fileName)
                 }
             },
+        )
+    }
+
+    if (showAnnualForecastSheet) {
+        AnnualForecastSheet(
+            items = items,
+            departments = departments,
+            loadAllTransactions = vm::loadAllTransactions,
+            buildCsv = vm::buildAnnualForecastCsv,
+            onExportCsv = { text, fileName ->
+                showAnnualForecastSheet = false
+                pendingExport = text
+                saver.launch(fileName)
+            },
+            onDismiss = { showAnnualForecastSheet = false },
         )
     }
 

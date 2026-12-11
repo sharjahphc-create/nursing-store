@@ -11,6 +11,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
@@ -1065,6 +1068,38 @@ class FirestoreRepository(
             .await()
             .toObjects(StockTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             .sortedByDescending { it.timestamp ?: Timestamp(0, 0) }
+    }
+
+    suspend fun loadForecastInputsForClinics(clinics: List<Clinic>): List<ClinicForecastInput> = coroutineScope {
+        val uid = requireUserId()
+        clinics.map { clinic ->
+            async {
+                val itemsDeferred = async {
+                    itemsRef(clinic.id)
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .toObjects(InventoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                val deptsDeferred = async {
+                    deptsRef(clinic.id)
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .toObjects(SupplyDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                val txDeferred = async {
+                    allTransactions(clinic.id)
+                }
+                ClinicForecastInput(
+                    clinicId = clinic.id,
+                    clinicName = clinic.name,
+                    items = itemsDeferred.await(),
+                    departments = deptsDeferred.await(),
+                    transactions = txDeferred.await(),
+                )
+            }
+        }.awaitAll()
     }
 
     // ---- Writes: items (Clinic-Scoped) ---------------------------------------

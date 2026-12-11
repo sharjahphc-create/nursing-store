@@ -43,6 +43,10 @@ object CsvHelper {
         "timestamp,type,itemCode,itemName,quantity,staffName,wardOrSupplier,notes"
     private const val FAST_MOVING_HEADER =
         "rank,itemCode,itemName,category,unitOfMeasure,periodDays,totalUsed,requests,avgPerDay,currentStock,estDaysLeft,reorderLevel,maxQuantity,topDestination,supplyDepartment"
+    private const val ANNUAL_FORECAST_HEADER =
+        "targetYear,supplyDepartment,responsiblePerson,contactNumber,email,itemCode,itemName,category,unitOfMeasure,dataBasis,actualOutRecorded,avgPerMonth,bufferPercent,forecastNextYearQty,suggestedMonthlyQty,currentStock,suggestedNetRequestQty,maxQuantity"
+    private const val MULTI_CLINIC_FORECAST_HEADER =
+        "targetYear,scope,clinicName,supplyDepartment,itemCode,itemName,category,unitOfMeasure,dataBasis,actualOutRecorded,avgPerMonth,bufferPercent,forecastNextYearQty,suggestedMonthlyQty,currentStock,suggestedNetRequestQty,clinicBreakdown"
     private const val BOM = "\uFEFF" // lets Excel detect UTF-8
 
     const val UNASSIGNED_STORE_FILTER = "__unassigned__"
@@ -73,6 +77,16 @@ object CsvHelper {
     const val SUPPLIER_TEMPLATE_FILE_NAME = "nursing_supplier_list_template.csv"
     fun auditFileName() = "nursing_inventory_audit_${stamp()}.csv"
     fun fastMovingFileName(windowDays: Int) = "nursing_fast_moving_${windowDays}d_${stamp()}.csv"
+    fun annualForecastFileName(targetYear: Int, storeLabel: String = ""): String {
+        val slug = storeLabel.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(28)
+        return if (slug.isEmpty()) {
+            "nursing_annual_forecast_${targetYear}_${stamp()}.csv"
+        } else {
+            "nursing_annual_forecast_${targetYear}_${slug}_${stamp()}.csv"
+        }
+    }
+    fun multiClinicForecastFileName(targetYear: Int) =
+        "nursing_all_clinics_forecast_${targetYear}_${stamp()}.csv"
     fun lowStockFileName(storeLabel: String = ""): String {
         val slug = storeLabel.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32)
         return if (slug.isEmpty()) {
@@ -226,6 +240,88 @@ object CsvHelper {
                     stat.supplyDepartmentName,
                 )
             ).append("\r\n")
+        }
+    }
+
+    fun annualForecastCsv(report: AnnualForecastReport): String = buildString {
+        append(BOM).append(ANNUAL_FORECAST_HEADER).append("\r\n")
+        report.items.forEach { item ->
+            val maxQtyCell = if (item.maxQuantity > 0) item.maxQuantity else ""
+            append(
+                line(
+                    report.targetYear,
+                    item.supplyDepartmentName.ifBlank { "Unassigned" },
+                    item.responsiblePerson,
+                    item.contactNumber,
+                    item.email,
+                    item.itemCode,
+                    item.itemName,
+                    item.category,
+                    item.unitOfMeasure,
+                    report.dataBasisLabel,
+                    item.actualOutRecorded,
+                    item.formattedAvgPerMonth,
+                    "${report.bufferPercent}%",
+                    item.forecastNextYearQty,
+                    item.suggestedMonthlyQty,
+                    item.currentStock,
+                    item.suggestedNetRequestQty,
+                    maxQtyCell,
+                )
+            ).append("\r\n")
+        }
+    }
+
+    fun multiClinicForecastCsv(report: MultiClinicForecastReport): String = buildString {
+        append(BOM).append(MULTI_CLINIC_FORECAST_HEADER).append("\r\n")
+        val clinicCountLabel = "All Selected Clinics (${report.clinicSections.size})"
+        report.combinedItems.forEach { item ->
+            append(
+                line(
+                    report.targetYear,
+                    "COMBINED",
+                    clinicCountLabel,
+                    item.supplyDepartmentNames.ifBlank { "Unassigned" },
+                    item.itemCode,
+                    item.itemName,
+                    item.category,
+                    item.unitOfMeasure,
+                    "Combined clinic projections",
+                    item.totalActualOutRecorded,
+                    item.formattedTotalAvgPerMonth,
+                    "${report.bufferPercent}%",
+                    item.totalForecastNextYearQty,
+                    item.totalSuggestedMonthlyQty,
+                    item.totalCurrentStock,
+                    item.totalSuggestedNetRequestQty,
+                    item.clinicBreakdownSummary,
+                )
+            ).append("\r\n")
+        }
+        report.clinicSections.forEach { section ->
+            section.report.items.forEach { item ->
+                append(
+                    line(
+                        report.targetYear,
+                        "BY_CLINIC",
+                        section.clinicName,
+                        item.supplyDepartmentName.ifBlank { "Unassigned" },
+                        item.itemCode,
+                        item.itemName,
+                        item.category,
+                        item.unitOfMeasure,
+                        section.report.dataBasisLabel,
+                        item.actualOutRecorded,
+                        item.formattedAvgPerMonth,
+                        "${report.bufferPercent}%",
+                        item.forecastNextYearQty,
+                        item.suggestedMonthlyQty,
+                        item.currentStock,
+                        item.suggestedNetRequestQty,
+                        section.clinicName,
+                    )
+                ).append("\r\n")
+            }
         }
     }
 

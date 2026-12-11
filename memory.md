@@ -96,28 +96,29 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, supply-store reorder CSVs, and immutable audit logs synced via Cloud Firestore.
 - **Package name:** `com.nursestore.inventory`
 - **GitHub repo:** `https://github.com/sharjahphc-create/nursing-store`
-- **Status:** In progress (fast-moving items monitor, supply stores, low-stock CSV export, optional `maxQuantity`, and deduplicating supplier import complete; unit tests & build passing)
+- **Status:** In progress (all-clinics combined forecast, single-clinic annual forecast, fast-moving monitor, supply stores, low-stock CSV export, optional `maxQuantity`, and deduplicating supplier import complete; 27/27 unit tests & build passing)
 
 ### Screens
-- Auth, Clinic Selector, PIN Lock, Home, History (including Fast moving tab), Data, Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
+- Auth, Clinic Selector (including All-clinics forecast sheet), PIN Lock, Home, History (including Fast moving tab), Data (including Annual forecast sheet), Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
 
 ### Decisions already made
 - Cloud Firestore named database + Google Sign-In (Credential Manager) + clinic PIN lock.
 - Offline Smart Product Scanner (CameraX + ML Kit) and zero-permission Android Photo Picker.
 - Atomic `inventory_audit_logs` required by Firestore rules for all stock, batch, and item changes.
-- `clinics/{clinicId}/supply_departments` stores normalized store contacts shown only in downloaded low-stock CSVs (never on Home cards).
+- `clinics/{clinicId}/supply_departments` stores normalized store contacts shown only in downloaded CSVs (never on Home cards).
 - Optional `maxQuantity` (`0` = unset) computes `suggestedRequestQty = maxQuantity - currentStock` in low-stock CSVs.
-- Fast-moving usage tracks `Stock OUT` only over 7 / 30 / 90 days (excluding `Disposed` and discontinued items) inside History + CSV export on Data.
+- Fast-moving usage tracks `Stock OUT` over 7 / 30 / 90 days; Annual forecast projects next-year demand from up to 365 days of `Stock OUT` history with selectable `0% / +10% / +15% / +20%` buffer.
+- All-clinics forecast appears on **Select Clinic** when joined to 2+ clinics, keeping existing `Admin`/`Staff` roles intact while providing Combined (merged by `itemCode`) and By-clinic views + CSV.
 
 ### Known issues / to do
 - [ ] Reinstall this updated APK on all clinic devices.
-- [ ] Physical-device test **History → Fast moving** (7/30/90 days + days left) and **Data → Fast-moving usage** CSV export.
+- [ ] Physical-device test **Select Clinic → All-clinics annual forecast**, **Data → Annual forecast**, and **History → Fast moving**.
 - [ ] Minor warning: `Modifier.menuAnchor()` deprecation in `AddEditItemScreen.kt`.
 
 ## 8. Session log
 
 - 2026-12-10: Fixed compile error in `FirestoreRepository.kt`, aligned `firestore.rules`/`firestore.test.js`/`firebase-blueprint.json`, verified unit tests + 6/6 rules tests + build, deployed rules.
-- 2026-12-10: Added Supply Stores (`supply_departments`), Staff & Admin Low-Stock Reorder CSV export, downloadable Supplier template, mandatory-store CSV import with normalized store merging, blank contact ignoring, and duplicate removal.
-- 2026-12-10: Added optional `maxQuantity` ("Max qty (optional)") on items, CSV templates/imports, and Low-Stock Reorder CSV (`suggestedRequestQty`), updated & deployed `firestore.rules`.
-- 2026-12-10: Added **Fast moving** tab in `HistoryScreen.kt` (7/30/90 days, `Stock OUT` daily pace, estimated days left) and **Fast-moving usage** CSV export in `DataScreen.kt` + `CsvHelper.kt`; verified unit tests (`FastMovingAnalyticsTest`) and `compile_applet`.
+- 2026-12-10: Added Supply Stores (`supply_departments`), Low-Stock Reorder CSV export, optional `maxQuantity` / `suggestedRequestQty`, Supplier template, and deduplicating import.
+- 2026-12-10: Added **History → Fast moving** tab (7/30/90 days, daily pace, days left) and **Fast-moving usage** CSV export.
+- 2026-12-10: Added **Annual forecast** (`AnnualForecast.kt`, `AnnualForecastSheet.kt`) and **All-clinics annual forecast** (`AllClinicsForecastSheet.kt`, `MultiClinicForecastCalculator`, `CsvHelper.multiClinicForecastCsv`) with Combined + By-clinic views and CSV export; passed 27/27 unit tests and `compile_applet`.
 

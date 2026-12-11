@@ -1077,6 +1077,82 @@ class InventoryViewModel(
         }
     }
 
+    fun loadAllTransactions(onResult: (Result<List<StockTransaction>>) -> Unit) {
+        val clinicId = _selectedClinicId.value
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            try {
+                onResult(Result.success(repo.allTransactions(clinicId)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(Result.failure(e))
+            }
+        }
+    }
+
+    fun loadAnnualForecast(
+        bufferPercent: Int,
+        filterDepartmentId: String?,
+        includeZeroUsage: Boolean,
+        onResult: (Result<AnnualForecastReport>) -> Unit,
+    ) {
+        val clinicId = _selectedClinicId.value
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            try {
+                val allTx = repo.allTransactions(clinicId)
+                val report = AnnualForecastCalculator.compute(
+                    items = _items.value,
+                    transactions = allTx,
+                    departments = _supplyDepartments.value,
+                    bufferPercent = bufferPercent,
+                    filterDepartmentId = filterDepartmentId,
+                    includeZeroUsage = includeZeroUsage,
+                )
+                onResult(Result.success(report))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(Result.failure(e))
+            }
+        }
+    }
+
+    fun buildAnnualForecastCsv(
+        report: AnnualForecastReport,
+        filterDepartmentId: String?,
+    ): Pair<String, String> {
+        val storeLabel = when (filterDepartmentId) {
+            null -> "all_stores"
+            CsvHelper.UNASSIGNED_STORE_FILTER -> "unassigned"
+            else -> _supplyDepartments.value.firstOrNull { it.id == filterDepartmentId }?.name.orEmpty()
+        }
+        return CsvHelper.annualForecastCsv(report) to
+            CsvHelper.annualForecastFileName(report.targetYear, storeLabel)
+    }
+
+    fun loadMultiClinicForecastInputs(
+        onResult: (Result<List<ClinicForecastInput>>) -> Unit,
+    ) {
+        val clinics = _myClinics.value
+        if (clinics.isEmpty()) {
+            return onResult(Result.failure(InventoryException("No clinics available.")))
+        }
+        viewModelScope.launch {
+            try {
+                onResult(Result.success(repo.loadForecastInputsForClinics(clinics)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(Result.failure(e))
+            }
+        }
+    }
+
+    fun buildMultiClinicForecastCsv(report: MultiClinicForecastReport): Pair<String, String> =
+        CsvHelper.multiClinicForecastCsv(report) to CsvHelper.multiClinicForecastFileName(report.targetYear)
+
     fun writeText(uri: Uri, text: String) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {

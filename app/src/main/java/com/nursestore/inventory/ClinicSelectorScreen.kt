@@ -103,6 +103,14 @@ fun ClinicSelectorScreen(
     var pendingDelete by remember { mutableStateOf<Clinic?>(null) }
     var deleteBusy by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
+    var showAllClinicsForecast by remember { mutableStateOf(false) }
+    var pendingAllClinicsCsv by remember { mutableStateOf<String?>(null) }
+
+    val allClinicsSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val data = pendingAllClinicsCsv
+        pendingAllClinicsCsv = null
+        if (uri != null && data != null) vm.writeText(uri, data)
+    }
 
     Column(
         Modifier
@@ -314,9 +322,54 @@ fun ClinicSelectorScreen(
                         }
                         if (idx < clinics.lastIndex) HorizontalDivider(color = Palette.Rule)
                     }
+                    if (clinics.size >= 2) {
+                        HorizontalDivider(color = Palette.Rule)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { showAllClinicsForecast = true }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("open_all_clinics_forecast_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "All-clinics annual forecast",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Palette.ScrubDeep,
+                                )
+                                Text(
+                                    "Combine yearly central-store demand across all ${clinics.size} clinics",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Palette.Muted,
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = "Open all-clinics annual forecast",
+                                tint = Palette.Scrub,
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))
+        }
+
+        if (showAllClinicsForecast) {
+            AllClinicsForecastSheet(
+                clinics = clinics,
+                loadInputs = vm::loadMultiClinicForecastInputs,
+                buildCsv = vm::buildMultiClinicForecastCsv,
+                onExportCsv = { csvText, fileName ->
+                    showAllClinicsForecast = false
+                    pendingAllClinicsCsv = csvText
+                    allClinicsSaver.launch(fileName)
+                },
+                onDismiss = { showAllClinicsForecast = false },
+            )
         }
 
         pendingDelete?.let { target ->
