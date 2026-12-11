@@ -1,21 +1,22 @@
 # HANDOVER.md — Nursing Store
 
 ## 1. App
-Clinic inventory with FEFO, Smart Scan, audit history, forecasts, CSV, and Firestore sync.
+Clinic inventory with FEFO, Smart Scan, audit, forecasts, CSV, and Firestore.
 
 ## 2. Verified on Main
-- Membership docs are the clinic access authority; per-user pointers support discovery.
-- Staff reads are restricted; audit records enforce staff identity/role parity.
-- Main verification: emulator tests, Android unit tests, build, and rules deployment passed.
+- Membership docs authorize clinic access; per-user pointers support discovery.
+- Staff reads restricted; audit records enforce identity/role parity.
+- Main: emulator tests, Android tests/build, and rules deployment passed.
 
 ## 3. PIN Security Branch
 Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
-- Firebase callables verify PINs, set/reset Admin-managed PINs, and migrate legacy hashes.
-- New credentials use random salts and scrypt. Legacy SHA-256 hashes move server-side and upgrade after successful verification.
+- Functions verify PINs, set/reset PINs, and migrate legacy hashes.
+- Random-salted scrypt for new PINs; legacy SHA-256 credentials upgrade after verification.
 - Rate limit: five attempts per Google UID/clinic per 15 minutes, then 15-minute lockout.
-- Android PIN entry uses asynchronous server verification; new PINs are set server-side.
-- Rules reject client-written `pinHash` and deny client access to `store_user_credentials`.
-- Stock audit events with staff identity require a server-issued PIN session (8-hour expiry), revoked on lock, clinic switch, PIN reset, disable, or role change. One active session per Google UID/clinic. App Check is deferred.
+- Android PIN entry uses server verification; new PINs are set server-side.
+- Rules reject client `pinHash` writes and deny client access to `store_user_credentials`.
+- Stock audit events require server PIN sessions (8h), revoked on lock, restart, clinic switch, PIN reset, disable, or role change. One session per Google UID/clinic.
+- Google membership still grants Admin rights; never share Admin accounts. App Check is deferred.
 - Branch Functions tests, Android build/unit tests, and Firestore emulator tests have not run.
 
 ## 4. Rollout Gates
