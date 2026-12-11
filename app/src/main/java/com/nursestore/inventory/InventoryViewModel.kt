@@ -902,6 +902,7 @@ class InventoryViewModel(
         onResult: (String?) -> Unit,
     ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        val staff = _activeStoreUser.value ?: return onResult("Enter your staff PIN before creating items.")
         findBarcodeConflict(item.barcode)?.let { conflict ->
             return onResult("Barcode ${item.barcode} is already assigned to ${conflict.name} (${conflict.itemCode}).")
         }
@@ -912,6 +913,9 @@ class InventoryViewModel(
                 item = item,
                 bestBeforeDate = bestBeforeDate,
                 dateReceived = effectiveDateReceived,
+                staffName = staff.name,
+                staffUserId = staff.id,
+                staffRole = staff.role,
             )
                 .onSuccess { eventChannel.send("${item.name} added."); onResult(null) }
                 .onFailure { onResult(it.message) }
@@ -1225,9 +1229,21 @@ class InventoryViewModel(
         val clinicId = _selectedClinicId.value ?: return
         val preview = importPreview.value ?: return
         if (preview.valid.isEmpty() || importBusy.value) return
+        val staff = _activeStoreUser.value
+        if (staff == null) {
+            notifyMessage("Enter your staff PIN before importing inventory.")
+            return
+        }
         viewModelScope.launch {
             importBusy.value = true
-            repo.importCatalog(clinicId, preview.valid, preview.departments)
+            repo.importCatalog(
+                clinicId = clinicId,
+                items = preview.valid,
+                departments = preview.departments,
+                staffName = staff.name,
+                staffUserId = staff.id,
+                staffRole = staff.role,
+            )
                 .onSuccess { summary ->
                     val msg = when {
                         summary.createdCount > 0 && summary.updatedCount > 0 ->
