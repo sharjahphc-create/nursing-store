@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
-const { isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential } = require("./pinSecurity");
+const { isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential, selectEligibleStaffProfiles } = require("./pinSecurity");
 
 initializeApp();
 const FIRESTORE_DATABASE_ID = "ai-studio-android-nursings-de871f16-2555-4f99-afc1-3e317e94d0e1";
@@ -85,14 +85,8 @@ async function eligibleUsers(clinicId, uid, isClinicAdmin) {
   const snap = isClinicAdmin
     ? await usersRef.get()
     : await usersRef.where("memberUids", "array-contains", uid).get();
-  if (isClinicAdmin) return snap.docs.filter((doc) => doc.get("active") === true);
-  const personalProfiles = snap.docs.filter((doc) => doc.get("acceptedByUid") === uid);
-  if (personalProfiles.length > 0) {
-    return personalProfiles.filter((doc) => doc.get("active") === true);
-  }
-  return snap.docs.filter((doc) =>
-    doc.get("active") === true && doc.get("acceptedByUid") === "" && doc.get("role") === "STAFF"
-  );
+  const profiles = snap.docs.map((doc) => ({ doc, ...doc.data() }));
+  return selectEligibleStaffProfiles(profiles, uid, isClinicAdmin).map((profile) => profile.doc);
 }
 
 async function verifyOne(clinicId, userDoc, pin) {
