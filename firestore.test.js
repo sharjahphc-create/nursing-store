@@ -17,8 +17,6 @@ const CLINIC_B = "clinic_b";
 const CODE_A = "CLINICA1";
 const CODE_B = "CLINICB2";
 const INVITE_CODE = "SARA4821";
-const PIN_HASH_1 = "a".repeat(64);
-const PIN_HASH_2 = "b".repeat(64);
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -60,7 +58,7 @@ test("Revoked clinic members cannot read records through stale memberUids arrays
       uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("staff_1").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_1, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
@@ -139,7 +137,6 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   batchA.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_a_pin"), {
     name: "Admin A",
     role: "ADMIN",
-    pinHash: PIN_HASH_1,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -958,25 +955,25 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
       uid: NURSE_B, role: "STAFF", joinCode: CODE_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("admin_doc").set({
-      name: "Head Nurse", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      name: "Head Nurse", role: "ADMIN", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_a_doc").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: "NRSA12", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_b_doc").set({
-      name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+      name: "Nurse B", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_B], createdByUid: ADMIN_A,
       inviteCode: "NRSB34", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_B,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("shared_staff_doc").set({
-      name: "Floor Nurse", role: "STAFF", pinHash: "d".repeat(64), active: true,
+      name: "Floor Nurse", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], createdByUid: ADMIN_A,
       inviteCode: "FLR567", inviteStatus: "PENDING", acceptedByUid: "",
       createdAt: now, updatedAt: now,
@@ -1016,6 +1013,14 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
     throw new Error(`Staff leaked protected store_users docs: ${visibleIds.join(",")}`);
   }
   await assertSucceeds(adminClinicRef.collection("store_users").get());
+
+  // PIN credential documents are inaccessible to every client, including clinic Admins.
+  await assertFails(clinicRefA.collection("store_user_credentials").doc("nurse_a_doc").get());
+  await assertFails(clinicRefA.collection("store_user_credentials").get());
+  await assertFails(adminClinicRef.collection("store_user_credentials").doc("nurse_a_doc").get());
+  await assertFails(adminClinicRef.collection("store_user_credentials").doc("rogue").set({
+    algorithm: "scrypt", salt: "not-for-client", hash: "not-for-client",
+  }));
 
   // 2. Role & staffUserId integrity on stock_transactions / inventory_audit_logs:
   const t1 = new Date(Date.now() - 1000);
@@ -1089,7 +1094,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
 
   // 3. Admin-only mutations blocked for Staff:
   await assertFails(clinicRefA.collection("store_users").doc("new_user").set({
-    name: "Rogue Staff", role: "ADMIN", pinHash: PIN_HASH_2, active: true,
+    name: "Rogue Staff", role: "ADMIN", active: true,
     clinicId: CLINIC_A, memberUids: [NURSE_A], createdByUid: NURSE_A,
     inviteCode: "", inviteStatus: "PENDING", acceptedByUid: "",
     createdAt: t1, updatedAt: t1,
@@ -1125,13 +1130,13 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
       clinicId: CLINIC_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("admin_doc").set({
-      name: "Admin A", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      name: "Admin A", role: "ADMIN", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_a_doc").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: INVITE_CODE, inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
@@ -1194,7 +1199,7 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
   const codeB = "NRSB7788";
   const inviteBBatch = dbAdmin.batch();
   inviteBBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
-    name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+    name: "Nurse B", role: "STAFF", active: true,
     clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
     inviteCode: codeB, inviteStatus: "PENDING", acceptedByUid: "",
     createdAt: t1, updatedAt: t1,
