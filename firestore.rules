@@ -43,7 +43,7 @@ service cloud.firestore {
     }
 
     function isValidClinic(data) {
-      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
+      return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
