@@ -168,34 +168,47 @@ exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
   if (membership.role !== "ADMIN") throw new HttpsError("permission-denied", "Only a clinic Admin can change staff PINs.");
 
   const userRef = db.doc(`clinics/${clinicId}/store_users/${storeUserId}`);
-  const userSnap = await userRef.get();
-  if (!userSnap.exists || !Array.isArray(userSnap.get("memberUids")) ||
-      !userSnap.get("memberUids").includes(uid)) {
-    throw new HttpsError("not-found", "Staff profile not found.");
-  }
-
-  const users = await db.collection(`clinics/${clinicId}/store_users`).get();
-  for (const other of users.docs) {
-    if (other.id === storeUserId || other.get("active") !== true) continue;
-    const cred = await db.doc(`clinics/${clinicId}/store_user_credentials/${other.id}`).get();
-    if (cred.exists && await verifyCredential(pin, cred.data())) {
-      throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
-    }
-    const oldHash = other.get("pinHash");
-    if (!cred.exists && typeof oldHash === "string" && safeEqualHex(legacySha256(pin), oldHash.toLowerCase())) {
-      throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
-    }
-  }
-
+  const credentialRef = db.doc(`clinics/${clinicId}/store_user_credentials/${storeUserId}`);
+  const usersQuery = db.collection(`clinics/${clinicId}/store_users`);
   const credential = await hashPin(pin);
-  const batch = db.batch();
-  batch.set(db.doc(`clinics/${clinicId}/store_user_credentials/${storeUserId}`), credential);
-  batch.update(userRef, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
-  await batch.commit();
+
+  await db.runTransaction(async (tx) => {
+    const [freshMembership, targetUser, users] = await Promise.all([
+      tx.get(membership.ref), tx.get(userRef), tx.get(usersQuery),
+    ]);
+    if (!freshMembership.exists || freshMembership.get("uid") !== uid ||
+        freshMembership.get("role") !== "ADMIN") {
+      throw new HttpsError("permission-denied", "Only an active clinic Admin can change staff PINs.");
+    }
+    if (!targetUser.exists || !Array.isArray(targetUser.get("memberUids")) ||
+        !targetUser.get("memberUids").includes(uid)) {
+      throw new HttpsError("not-found", "Staff profile not found.");
+    }
+
+    const otherUsers = users.docs.filter((doc) => doc.id !== storeUserId);
+    const credentialSnaps = await Promise.all(otherUsers.map((doc) =>
+      tx.get(db.doc(`clinics/${clinicId}/store_user_credentials/${doc.id}`))
+    ));
+    for (let i = 0; i < otherUsers.length; i++) {
+      const other = otherUsers[i];
+      const existingCredential = credentialSnaps[i];
+      if (existingCredential.exists && await verifyCredential(pin, existingCredential.data())) {
+        throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
+      }
+      const oldHash = other.get("pinHash");
+      if (!existingCredential.exists && typeof oldHash === "string" &&
+          safeEqualHex(legacySha256(pin), oldHash.toLowerCase())) {
+        throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
+      }
+    }
+
+    tx.set(credentialRef, credential);
+    tx.update(userRef, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+  });
   return { success: true };
 });
 
-exports.migrateLegacyPinCredentials = onCall({ maxInstances: 5 }, async (request) => {
+exports.migrateLegacyPinCredentials = onCall({ maxInstances: 5, timeoutSeconds: 300 }, async (request) => {
   const uid = requireAuth(request);
   const clinicId = requireClinicId(request.data && request.data.clinicId);
   const membership = await getMembership(clinicId, uid);
@@ -203,28 +216,26 @@ exports.migrateLegacyPinCredentials = onCall({ maxInstances: 5 }, async (request
 
   const users = await db.collection(`clinics/${clinicId}/store_users`).get();
   let migrated = 0;
-  let batch = db.batch();
-  let writes = 0;
   for (const doc of users.docs) {
-    const legacyHash = doc.get("pinHash");
-    if (typeof legacyHash !== "string" || !/^[a-f0-9]{64}$/i.test(legacyHash)) continue;
     const credentialRef = db.doc(`clinics/${clinicId}/store_user_credentials/${doc.id}`);
-    const existing = await credentialRef.get();
-    if (existing.exists) continue;
-    batch.set(credentialRef, {
-      algorithm: "legacy-sha256",
-      legacySha256: legacyHash.toLowerCase(),
-      migratedAt: FieldValue.serverTimestamp(),
+    const didMigrate = await db.runTransaction(async (tx) => {
+      const [freshUser, freshCredential] = await Promise.all([tx.get(doc.ref), tx.get(credentialRef)]);
+      if (!freshUser.exists) return false;
+      const legacyHash = freshUser.get("pinHash");
+      if (typeof legacyHash !== "string" || !/^[a-f0-9]{64}$/i.test(legacyHash)) return false;
+      if (freshCredential.exists) {
+        tx.update(doc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+        return false;
+      }
+      tx.create(credentialRef, {
+        algorithm: "legacy-sha256",
+        legacySha256: legacyHash.toLowerCase(),
+        migratedAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(doc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+      return true;
     });
-    batch.update(doc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
-    migrated++;
-    writes += 2;
-    if (writes >= 450) {
-      await batch.commit();
-      batch = db.batch();
-      writes = 0;
-    }
+    if (didMigrate) migrated++;
   }
-  if (writes > 0) await batch.commit();
   return { migrated };
 });
