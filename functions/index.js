@@ -131,8 +131,9 @@ async function verifyOne(clinicId, userDoc, pin) {
     if (!freshUser.exists || freshUser.get("pinHash") !== oldHash || freshUser.get("active") !== true) {
       throw new HttpsError("aborted", "Staff PIN changed. Please try again.");
     }
+    // Keep the legacy profile hash during the compatibility window so older APKs
+    // continue to work. The Admin-confirmed migration later removes it from the profile.
     tx.set(credentialRef, upgraded);
-    tx.update(userDoc.ref, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
   });
   return true;
 }
