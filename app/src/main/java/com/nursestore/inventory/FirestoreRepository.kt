@@ -568,7 +568,6 @@ class FirestoreRepository(
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
         return auditRef(clinicId)
-            .whereArrayContains("memberUids", uid)
             .snapshots()
             .map { snap ->
                 snap.toObjects(InventoryAuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
