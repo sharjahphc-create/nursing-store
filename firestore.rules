@@ -380,7 +380,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
           )
         );
-      allow delete: if isSignedIn() && isValidId(clinicId) && (isClinicAdmin(clinicId) || existing().ownerUid == request.auth.uid);
+      allow delete: if isSignedIn() && isValidId(clinicId) && isClinicAdmin(clinicId) && existing().deleting == true;
 
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isClinicAdmin(clinicId));
