@@ -357,15 +357,10 @@ class FirestoreRepository(
         val targetSet = memberUids.toSet()
 
         runCatching {
-            clinicDoc(clinicId).update(
-                mapOf("deleting" to true, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-            try {
-                val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-                val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-                val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-                val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-                val auditDocs = auditRef(clinicId).get().await().documents
+            val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
 
             val staleRefs = buildList {
                 (userDocs + itemDocs + batchDocs + txDocs).forEach { doc ->
@@ -397,84 +392,90 @@ class FirestoreRepository(
                 .orEmpty()
                 .ifEmpty { clinic.memberUids }
 
-            val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            clinicDoc(clinicId).update(
+                mapOf("deleting" to true, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
 
-            val inviteRefs = userDocs
-                .mapNotNull { it.getString("inviteCode")?.trim()?.takeIf(String::isNotEmpty) }
-                .distinct()
-                .mapNotNull { code ->
-                    val ref = invitesRef.document(code)
+            try {
+                val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val auditDocs = auditRef(clinicId).get().await().documents
+
+                val inviteRefs = userDocs
+                    .mapNotNull { it.getString("inviteCode")?.trim()?.takeIf(String::isNotEmpty) }
+                    .distinct()
+                    .mapNotNull { code ->
+                        val ref = invitesRef.document(code)
+                        if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
+                    }
+
+                val codeRef = joinCode.takeIf { it.isNotBlank() }?.let { code ->
+                    val ref = codesRef.document(code)
                     if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
                 }
 
-            val codeRef = joinCode.takeIf { it.isNotBlank() }?.let { code ->
-                val ref = codesRef.document(code)
-                if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
-            }
+                val otherMemberRefs = memberUids
+                    .filter { it != uid && it.isNotBlank() }
+                    .distinct()
+                    .mapNotNull { mUid ->
+                        val ref = membersRef(clinicId).document(mUid)
+                        if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
+                    }
 
-            val otherMemberRefs = memberUids
-                .filter { it != uid && it.isNotBlank() }
-                .distinct()
-                .mapNotNull { mUid ->
-                    val ref = membersRef(clinicId).document(mUid)
-                    if (runCatching { ref.get().await().exists() }.getOrDefault(false)) ref else null
+                val preCleanupRefs = buildList {
+                    addAll(itemDocs.map { it.reference })
+                    addAll(batchDocs.map { it.reference })
+                    addAll(txDocs.map { it.reference })
+                    addAll(auditDocs.map { it.reference })
+                    addAll(inviteRefs)
+                    addAll(userDocs.map { it.reference })
+                    codeRef?.let(::add)
+                    addAll(otherMemberRefs)
                 }
 
-            val preCleanupRefs = buildList {
-                addAll(itemDocs.map { it.reference })
-                addAll(batchDocs.map { it.reference })
-                addAll(txDocs.map { it.reference })
-                addAll(auditDocs.map { it.reference })
-                addAll(inviteRefs)
-                addAll(userDocs.map { it.reference })
-                codeRef?.let(::add)
-                addAll(otherMemberRefs)
-            }
+                preCleanupRefs.chunked(8).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { ref -> batch.delete(ref) }
+                    batch.commit().await()
+                }
 
-            preCleanupRefs.chunked(8).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { ref -> batch.delete(ref) }
-                batch.commit().await()
-            }
+                val resolvedActorName = actorName.trim()
+                    .ifBlank { auth.currentUser?.displayName?.trim().orEmpty() }
+                    .ifBlank { auth.currentUser?.email?.trim().orEmpty() }
+                    .ifBlank { "Clinic Admin" }
+                    .take(100)
+                val resolvedActorEmail = auth.currentUser?.email?.trim().orEmpty().take(200)
+                val recipientUids = (memberUids + uid)
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .distinct()
+                    .take(50)
 
-            val resolvedActorName = actorName.trim()
-                .ifBlank { auth.currentUser?.displayName?.trim().orEmpty() }
-                .ifBlank { auth.currentUser?.email?.trim().orEmpty() }
-                .ifBlank { "Clinic Admin" }
-                .take(100)
-            val resolvedActorEmail = auth.currentUser?.email?.trim().orEmpty().take(200)
-            val recipientUids = (memberUids + uid)
-                .map(String::trim)
-                .filter(String::isNotBlank)
-                .distinct()
-                .take(50)
-
-            val finalBatch = db.batch()
-            finalBatch.set(
-                alertsRef.document(),
-                mapOf(
-                    "type" to AlertType.CLINIC_DELETED,
-                    "clinicId" to clinicId,
-                    "clinicName" to clinicName,
-                    "actorUid" to uid,
-                    "actorName" to resolvedActorName,
-                    "actorEmail" to resolvedActorEmail,
-                    "itemCount" to itemDocs.size,
-                    "recipientUids" to recipientUids,
-                    "dismissedByUids" to emptyList<String>(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
-            )
-            val selfMemberRef = membersRef(clinicId).document(uid)
-            if (runCatching { selfMemberRef.get().await().exists() }.getOrDefault(false)) {
-                finalBatch.delete(selfMemberRef)
-            }
-            finalBatch.delete(clinicDoc(clinicId))
-            finalBatch.commit().await()
-            Unit
+                val finalBatch = db.batch()
+                finalBatch.set(
+                    alertsRef.document(),
+                    mapOf(
+                        "type" to AlertType.CLINIC_DELETED,
+                        "clinicId" to clinicId,
+                        "clinicName" to clinicName,
+                        "actorUid" to uid,
+                        "actorName" to resolvedActorName,
+                        "actorEmail" to resolvedActorEmail,
+                        "itemCount" to itemDocs.size,
+                        "recipientUids" to recipientUids,
+                        "dismissedByUids" to emptyList<String>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                val selfMemberRef = membersRef(clinicId).document(uid)
+                if (runCatching { selfMemberRef.get().await().exists() }.getOrDefault(false)) {
+                    finalBatch.delete(selfMemberRef)
+                }
+                finalBatch.delete(clinicDoc(clinicId))
+                finalBatch.commit().await()
+                Unit
             } catch (e: Exception) {
                 runCatching {
                     clinicDoc(clinicId).update(
