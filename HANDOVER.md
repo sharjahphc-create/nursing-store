@@ -1,26 +1,27 @@
 # HANDOVER.md — Nursing Store
 
 ## 1. App & Goal
-Nursing Store (`com.nursestore.inventory`) is a clinic inventory app for nurses and clinic admins with FEFO batch expiry control, Smart Product Scanning, immutable audit logs, fast-moving usage & annual/multi-clinic forecasting, supply store reorder CSVs, and Firestore sync.
+Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV workflows, and Firestore sync.
 
 ## 2. Done & Working
-- Fixed post-PR-#2 `FirestoreRepository.kt` compile error and aligned + deployed `firestore.rules` and `firebase-blueprint.json` (7/7 `firestore.test.js` tests passed).
-- **Supply Stores, Optional Max Qty & Supplier Import**: Low-stock CSVs include responsible person, phone, email, optional `maxQuantity`, and `suggestedRequestQty`. Deduplicating import merges `"Store 2"`/`"store2"`/`" store 2 "`, removes duplicate `itemCode`s, and preserves existing stock.
-- **Fast-Moving Items Monitor**: **History → Fast moving** tab (**7 / 30 / 90 days**) ranks active `Stock OUT` usage with daily pace and `~Xd left`, plus CSV export on **History** and **Data**.
-- **Annual Forecast & All-Clinics Combined Forecast**: Added **Data → Annual forecast** per clinic and **Select Clinic → All-clinics annual forecast** (shown when joined to 2+ clinics). Projects each clinic independently over up to 365 days of `Stock OUT`, offers **Combined** (summed by `itemCode` with clinic share breakdown) and **By clinic** views, **0% / +10% / +15% / +20%** buffer, clinic checkboxes, and combined CSV export.
-- Passed all 27 unit tests (`AnnualForecastTest`, `FastMovingAnalyticsTest`, `CsvHelperSupplyTest`, `SmartScanEnginesTest`) and `compile_applet`.
+- Existing inventory, forecasting, Smart Scan, and CSV features retained.
+- Security Phase 1 (in progress): clinic membership documents are now the sole authority for Firestore clinic access. Denormalized `memberUids` arrays are query indexes only.
+- Added emulator regression coverage proving revoked users cannot read clinic, inventory, staff, or transaction records through stale UID arrays.
 
-## 3. What's Next
-- Reinstall this updated APK on **all clinic devices**.
-- Physical-device test **Select Clinic → All-clinics annual forecast**, **Data → Annual forecast**, and **History → Fast moving**.
+## 3. Next
+- Run Firestore emulator tests before deployment.
+- Implement server-side PIN verification and credential isolation; current client-side SHA-256 PIN flow is not secure.
+- Enforce staff roles for sensitive operations with trusted server-issued identity/claims.
+- Expand authorization tests for role matrix and invite/transfer/revocation edge cases.
 
 ## 4. Key Decisions
-- Kept existing `Admin`/`Staff` roles (Option A) so no rule/PIN migration is needed; multi-clinic forecast reads only clinics the Google user joined.
-- Store contacts and `maxQuantity` stay out of Home list cards.
+- Keep Google sign-in and existing Admin/Staff screens during this first access-control change.
+- Do not deploy until emulator tests pass and existing clinic membership records are verified.
 
 ## 5. Build & Run
-- `./gradlew assembleDebug` | `./gradlew :app:testDebugUnitTest` | `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`.
+- `./gradlew assembleDebug`
+- `./gradlew :app:testDebugUnitTest`
+- `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`
 
-## 6. Known Bugs & Do Not Change
-- Deprecation warning: `Modifier.menuAnchor()` in `AddEditItemScreen.kt`.
-- **Do not change:** `applicationId`/`namespace`, `signingConfigs`/`debug.keystore*`, Firestore DB ID, Google Sign-In gate, or Photo Picker.
+## 6. Do Not Change
+- Preserve applicationId/namespace, signing configuration/debug keystore, Firestore database ID, Google Sign-In gate, and Photo Picker.
