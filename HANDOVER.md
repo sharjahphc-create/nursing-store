@@ -4,7 +4,7 @@
 Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV, and Firestore sync.
 
 ## 2. Verified on Main
-- Membership documents are the sole clinic access authority; per-user pointers support clinic discovery.
+- Membership docs are the sole clinic access authority; per-user pointers support discovery.
 - Staff profile reads are restricted; stock transactions and audit logs enforce staff identity/role parity.
 - Main verification reported: Firestore emulator tests, Android unit tests, and build passed; rules deployed.
 
