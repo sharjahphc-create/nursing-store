@@ -97,7 +97,7 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     lastUpdated: now,
   });
   openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("seed-audit-1"), {
-    operationId: "seed-audit-1", operation: "OPENING_BALANCE",
+    operationId: "seed-audit-1", operation: "OPENING_BALANCE", "batchIds": [],
     itemId: "8901234500012", itemCode: "8901234500012", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
     oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin",
