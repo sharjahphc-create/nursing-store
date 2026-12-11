@@ -93,10 +93,10 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 ## 7. Current project
 
 - **App name:** Nursing Store
-- **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, and immutable audit logs synced via Cloud Firestore.
+- **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, supply-store reorder CSVs, and immutable audit logs synced via Cloud Firestore.
 - **Package name:** `com.nursestore.inventory`
 - **GitHub repo:** `https://github.com/sharjahphc-create/nursing-store`
-- **Status:** In progress (build fixed, unit + rules tests passing, rules deployed)
+- **Status:** In progress (supply stores, low-stock CSV export, deduplicating supplier import complete; tests & build passing; rules deployed)
 
 ### Screens
 - Auth, Clinic Selector, PIN Lock, Home, History, Data, Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
@@ -105,13 +105,16 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - Cloud Firestore named database + Google Sign-In (Credential Manager) + clinic PIN lock.
 - Offline Smart Product Scanner (CameraX + ML Kit) and zero-permission Android Photo Picker.
 - Atomic `inventory_audit_logs` required by Firestore rules for all stock, batch, and item changes.
+- `clinics/{clinicId}/supply_departments` stores normalized store contacts shown only in downloaded low-stock CSVs (never on Home cards). Any staff can export low-stock CSVs.
 
 ### Known issues / to do
-- [ ] Update all clinic devices to this new APK (deployed rules reject older app versions without audit IDs).
-- [ ] Physical-device test Smart Scan OCR, CSV import, and audit CSV export.
+- [ ] Reinstall this updated APK on all clinic devices (rules updated for `supply_departments` and atomic audit IDs).
+- [ ] Physical-device test Supplier CSV import (duplicate removal + normalized store merge) and Low-Stock CSV export.
 - [ ] Minor warning: `Modifier.menuAnchor()` deprecation in `AddEditItemScreen.kt`.
 
 ## 8. Session log
 
-- 2026-12-10: Fixed compile error in `FirestoreRepository.kt`, aligned `firestore.rules`/`firestore.test.js`/`firebase-blueprint.json`, verified unit tests + 6/6 rules tests + build, deployed rules. Next: test updated APK on clinic devices.
+- 2026-12-10: Fixed compile error in `FirestoreRepository.kt`, aligned `firestore.rules`/`firestore.test.js`/`firebase-blueprint.json`, verified unit tests + 6/6 rules tests + build, deployed rules.
+- 2026-12-10: Added Supply Stores (`supply_departments`), Staff & Admin Low-Stock Reorder CSV export (All or by store), downloadable Supplier template, mandatory-store CSV import with `"Store 2"`/`"store2"`/`" store 2 "` merging, blank contact ignoring, and automatic duplicate `itemCode` removal. Verified 20/20 unit tests, 7/7 rules tests, `compile_applet`, and deployed rules.
+
 

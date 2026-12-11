@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class StockFilter { ALL, LOW, EXPIRING, DISCONTINUED }
-enum class ExportKind { INVENTORY, TRANSACTIONS, AUDIT, TEMPLATE }
+enum class ExportKind { INVENTORY, TRANSACTIONS, AUDIT, TEMPLATE, SUPPLIER_TEMPLATE }
 
 data class Summary(
     val total: Int = 0,
@@ -111,6 +111,9 @@ class InventoryViewModel(
 
     private val _auditLogs = MutableStateFlow<List<InventoryAuditLog>>(emptyList())
     val auditLogs: StateFlow<List<InventoryAuditLog>> = _auditLogs.asStateFlow()
+
+    private val _supplyDepartments = MutableStateFlow<List<SupplyDepartment>>(emptyList())
+    val supplyDepartments: StateFlow<List<SupplyDepartment>> = _supplyDepartments.asStateFlow()
 
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
@@ -313,6 +316,17 @@ class InventoryViewModel(
                 }
                 .catch { handleFlowError(it) }
                 .collect { _auditLogs.value = it }
+        }
+
+        viewModelScope.launch {
+            _selectedClinicId
+                .flatMapLatest { clinicId ->
+                    _supplyDepartments.value = emptyList()
+                    if (clinicId.isNullOrBlank()) flowOf(emptyList())
+                    else repo.observeSupplyDepartments(clinicId)
+                }
+                .catch { handleFlowError(it) }
+                .collect { _supplyDepartments.value = it }
         }
 
         // Observe clinic deletion alerts for this signed-in Google account across all clinics.
@@ -897,18 +911,114 @@ class InventoryViewModel(
         }
     }
 
+    // ---- Supply Stores / Departments ------------------------------------------------------
+    fun saveSupplyDepartment(
+        name: String,
+        responsiblePerson: String,
+        contactNumber: String,
+        email: String,
+        existingId: String? = null,
+        onResult: (Result<SupplyDepartment>) -> Unit = {},
+    ) {
+        val clinicId = _selectedClinicId.value
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            repo.saveSupplyDepartment(
+                clinicId = clinicId,
+                name = name,
+                responsiblePerson = responsiblePerson,
+                contactNumber = contactNumber,
+                email = email,
+                existingId = existingId,
+            ).onSuccess { saved ->
+                eventChannel.send("Saved store ${saved.name}.")
+                onResult(Result.success(saved))
+            }.onFailure { err ->
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun deleteSupplyDepartment(
+        dept: SupplyDepartment,
+        onResult: (String?) -> Unit = {},
+    ) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        viewModelScope.launch {
+            repo.deleteSupplyDepartment(clinicId, dept.id)
+                .onSuccess {
+                    eventChannel.send("Removed store ${dept.name}.")
+                    onResult(null)
+                }
+                .onFailure { onResult(it.message ?: "Could not delete store.") }
+        }
+    }
+
     // ---- CSV -------------------------------------------------------------------------------
     fun prepareExport(kind: ExportKind, onReady: (String) -> Unit) {
         val clinicId = _selectedClinicId.value ?: return
         viewModelScope.launch {
             try {
                 val text = when (kind) {
-                    ExportKind.INVENTORY -> CsvHelper.inventoryCsv(_items.value)
+                    ExportKind.INVENTORY -> CsvHelper.inventoryCsv(_items.value, _supplyDepartments.value)
                     ExportKind.TRANSACTIONS -> CsvHelper.transactionsCsv(repo.allTransactions(clinicId))
                     ExportKind.AUDIT -> CsvHelper.auditCsv(_auditLogs.value)
                     ExportKind.TEMPLATE -> CsvHelper.template()
+                    ExportKind.SUPPLIER_TEMPLATE -> CsvHelper.supplierTemplate()
                 }
                 onReady(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                eventChannel.send("Export failed: ${e.message}")
+            }
+        }
+    }
+
+    fun prepareLowStockExport(
+        filterDepartmentId: String? = null,
+        onReady: (csvText: String, fileName: String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val allLow = CsvHelper.lowStockItems(_items.value)
+                if (allLow.isEmpty()) {
+                    eventChannel.send("All active items are above reorder levels.")
+                    return@launch
+                }
+                val depts = _supplyDepartments.value
+                val matchingCount = when (filterDepartmentId) {
+                    null -> allLow.size
+                    CsvHelper.UNASSIGNED_STORE_FILTER -> allLow.count {
+                        CsvHelper.resolveDepartment(it, depts) == null && it.supplyDepartmentName.isBlank()
+                    }
+                    else -> {
+                        val target = depts.firstOrNull { it.id == filterDepartmentId }
+                        val targetKey = target?.let { it.normalizedKey.ifBlank { normalizeStoreKey(it.name) } }.orEmpty()
+                        allLow.count { item ->
+                            val resolved = CsvHelper.resolveDepartment(item, depts)
+                            val itemKey = resolved?.normalizedKey?.ifBlank { normalizeStoreKey(resolved.name) }
+                                ?: normalizeStoreKey(item.supplyDepartmentName)
+                            resolved?.id == filterDepartmentId || (targetKey.isNotEmpty() && itemKey == targetKey)
+                        }
+                    }
+                }
+                val storeLabel = when (filterDepartmentId) {
+                    null -> "all_stores"
+                    CsvHelper.UNASSIGNED_STORE_FILTER -> "unassigned"
+                    else -> depts.firstOrNull { it.id == filterDepartmentId }?.name.orEmpty()
+                }
+                if (matchingCount == 0) {
+                    val label = if (storeLabel.isBlank()) "this store" else storeLabel
+                    eventChannel.send("No nearly finished items for $label.")
+                    return@launch
+                }
+                val csv = CsvHelper.lowStockRequestCsv(
+                    items = _items.value,
+                    departments = depts,
+                    filterDepartmentId = filterDepartmentId,
+                )
+                onReady(csv, CsvHelper.lowStockFileName(storeLabel))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -956,8 +1066,21 @@ class InventoryViewModel(
         if (preview.valid.isEmpty() || importBusy.value) return
         viewModelScope.launch {
             importBusy.value = true
-            repo.importItems(clinicId, preview.valid)
-                .onSuccess { eventChannel.send("Imported $it items."); importPreview.value = null }
+            repo.importCatalog(clinicId, preview.valid, preview.departments)
+                .onSuccess { summary ->
+                    val msg = when {
+                        summary.createdCount > 0 && summary.updatedCount > 0 ->
+                            "Added ${summary.createdCount} new items, updated ${summary.updatedCount} existing stores."
+                        summary.createdCount > 0 ->
+                            "Imported ${summary.createdCount} new items."
+                        summary.updatedCount > 0 ->
+                            "Updated supply stores on ${summary.updatedCount} existing items."
+                        else ->
+                            "All ${summary.unchangedCount} existing items were already up to date."
+                    }
+                    eventChannel.send(msg)
+                    importPreview.value = null
+                }
                 .onFailure { eventChannel.send(it.message ?: "Import failed.") }
             importBusy.value = false
         }

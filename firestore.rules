@@ -127,7 +127,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
           'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
-          'batchNumber', 'mfgDate', 'expiryDate', 'discontinued', 'batchRevision', 'lastStockOperationId',
+          'batchNumber', 'mfgDate', 'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
+          'discontinued', 'batchRevision', 'lastStockOperationId',
           'clinicId', 'memberUids', 'lastUpdated'
         ])
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
@@ -143,12 +144,34 @@ service cloud.firestore {
         && data.batchNumber is string && data.batchNumber.size() <= 80
         && (!('mfgDate' in data) || (data.mfgDate is string && data.mfgDate.size() <= 20))
         && data.expiryDate is string && data.expiryDate.size() <= 20
+        && (!('supplyDepartmentId' in data) || (data.supplyDepartmentId is string && data.supplyDepartmentId.size() <= 128))
+        && (!('supplyDepartmentName' in data) || (data.supplyDepartmentName is string && data.supplyDepartmentName.size() <= 120))
         && (!('discontinued' in data) || data.discontinued is bool)
         && (!('batchRevision' in data) || (data.batchRevision is int && data.batchRevision >= 0))
         && (!('lastStockOperationId' in data) || (data.lastStockOperationId is string && data.lastStockOperationId.size() <= 128))
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
         && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
+    }
+
+    function isValidSupplyDepartment(data, clinicId) {
+      return data.keys().hasAll([
+          'name', 'normalizedKey', 'responsiblePerson', 'contactNumber', 'email',
+          'clinicId', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'normalizedKey', 'responsiblePerson', 'contactNumber', 'email',
+          'clinicId', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.normalizedKey is string && data.normalizedKey.size() >= 1 && data.normalizedKey.size() <= 128 && data.normalizedKey.matches('^[a-z0-9]+$')
+        && data.responsiblePerson is string && data.responsiblePerson.size() <= 100
+        && data.contactNumber is string && data.contactNumber.size() <= 40
+        && data.email is string && data.email.size() <= 150
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidInventoryBatch(data, clinicId) {
@@ -532,7 +555,8 @@ service cloud.firestore {
                 'barcode', 'name', 'brand', 'description', 'packageSize',
                 'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
                 'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
-                'expiryDate', 'memberUids', 'lastUpdated'
+                'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
+                'memberUids', 'lastUpdated'
               ])
             ) ||
             (
@@ -541,11 +565,34 @@ service cloud.firestore {
                 'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
                 'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
                 'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
-                'expiryDate', 'discontinued', 'memberUids', 'lastUpdated'
+                'expiryDate', 'supplyDepartmentId', 'supplyDepartmentName',
+                'discontinued', 'memberUids', 'lastUpdated'
               ])
             )
           );
         allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.get('deleting', false) == true;
+      }
+
+      match /supply_departments/{deptId} {
+        allow get: if isSignedIn() && isValidId(deptId) && isClinicMember(clinicId);
+        allow list: if isSignedIn() && isClinicMember(clinicId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn()
+          && isValidId(deptId)
+          && isClinicMember(clinicId)
+          && isValidSupplyDepartment(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids
+          && incoming().normalizedKey == deptId;
+        allow update: if isSignedIn()
+          && isValidId(deptId)
+          && isClinicMember(clinicId)
+          && isValidSupplyDepartment(incoming(), clinicId)
+          && request.auth.uid in incoming().memberUids
+          && incoming().clinicId == existing().clinicId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'normalizedKey', 'responsiblePerson', 'contactNumber', 'email', 'memberUids', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(deptId) && isClinicAdmin(clinicId);
       }
 
       match /inventory_batches/{batchId} {

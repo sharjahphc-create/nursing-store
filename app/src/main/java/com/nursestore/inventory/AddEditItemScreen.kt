@@ -84,6 +84,7 @@ fun AddEditItemScreen(
     val batches by vm.batches.collectAsStateWithLifecycle()
     val activeUser by vm.activeStoreUser.collectAsStateWithLifecycle()
     val isFirebaseAdmin by vm.isFirebaseAdmin.collectAsStateWithLifecycle()
+    val departments by vm.supplyDepartments.collectAsStateWithLifecycle()
     val existing = itemId?.let { id -> items.firstOrNull { it.id == id } }
     val itemBatches = remember(batches, existing?.id) {
         existing?.let { e -> batches.filter { it.itemId == e.id } }.orEmpty()
@@ -107,6 +108,8 @@ fun AddEditItemScreen(
     var expiry by rememberSaveable { mutableStateOf("") }
     var bestBeforeDate by rememberSaveable { mutableStateOf("") }
     var dateReceived by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
+    var supplyDeptId by rememberSaveable { mutableStateOf("") }
+    var supplyDeptName by rememberSaveable { mutableStateOf("") }
     var discontinued by rememberSaveable { mutableStateOf(false) }
     var initialized by rememberSaveable { mutableStateOf(!isEdit) }
     var scanTarget by rememberSaveable { mutableStateOf(ScanFieldTarget.BARCODE) }
@@ -127,6 +130,9 @@ fun AddEditItemScreen(
             batch = existing.batchNumber
             mfgDate = existing.mfgDate
             expiry = existing.expiryDate
+            val matchedDept = CsvHelper.resolveDepartment(existing, departments)
+            supplyDeptId = matchedDept?.id ?: existing.supplyDepartmentId
+            supplyDeptName = matchedDept?.name?.ifBlank { existing.supplyDepartmentName } ?: existing.supplyDepartmentName
             discontinued = existing.discontinued
             initialized = true
         }
@@ -192,6 +198,8 @@ fun AddEditItemScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var activeDatePicker by remember { mutableStateOf<ItemDateTarget?>(null) }
     var categoryOpen by remember { mutableStateOf(false) }
+    var storeOpen by remember { mutableStateOf(false) }
+    var showAddStoreDialog by remember { mutableStateOf(false) }
 
     val barcodeConflict = remember(barcode, items, existing?.id) {
         vm.findBarcodeConflict(barcode, excludeItemId = existing?.id)
@@ -404,6 +412,47 @@ fun AddEditItemScreen(
                     Categories.all.forEach { c ->
                         DropdownMenuItem(text = { Text(c) }, onClick = { category = c; categoryOpen = false })
                     }
+                }
+            }
+
+            ExposedDropdownMenuBox(expanded = storeOpen, onExpandedChange = { storeOpen = it }) {
+                OutlinedTextField(
+                    value = supplyDeptName.ifBlank { "Not assigned" },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Supply store / location (optional)") },
+                    supportingText = { Text("Used inside the low-stock reorder CSV only.") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(storeOpen) },
+                    colors = fieldColors(),
+                    modifier = Modifier.menuAnchor().fillMaxWidth().testTag("supply_store_dropdown"),
+                )
+                ExposedDropdownMenu(expanded = storeOpen, onDismissRequest = { storeOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Not assigned") },
+                        onClick = {
+                            supplyDeptId = ""
+                            supplyDeptName = ""
+                            storeOpen = false
+                        },
+                    )
+                    departments.forEach { dept ->
+                        DropdownMenuItem(
+                            text = { Text(dept.name) },
+                            onClick = {
+                                supplyDeptId = dept.id
+                                supplyDeptName = dept.name
+                                storeOpen = false
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = Palette.Rule)
+                    DropdownMenuItem(
+                        text = { Text("+ Add new store", color = Palette.ScrubDeep, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            storeOpen = false
+                            showAddStoreDialog = true
+                        },
+                    )
                 }
             }
 
@@ -623,6 +672,8 @@ fun AddEditItemScreen(
                         batchNumber = batch.trim(),
                         mfgDate = mfgDate.trim(),
                         expiryDate = expiry,
+                        supplyDepartmentId = supplyDeptId.trim(),
+                        supplyDepartmentName = supplyDeptName.trim(),
                         discontinued = discontinued,
                     )
                     saving = true
@@ -697,6 +748,29 @@ fun AddEditItemScreen(
                     applySmartScanDraft(pending, overwriteManual = true)
                     overwriteConfirmDraft = null
                 }) { Text("Replace with scan") }
+            },
+        )
+    }
+
+    if (showAddStoreDialog) {
+        SupplyDepartmentEditorDialog(
+            existing = null,
+            onDismiss = { showAddStoreDialog = false },
+            onSave = { storeName, person, phone, email, onError ->
+                vm.saveSupplyDepartment(
+                    name = storeName,
+                    responsiblePerson = person,
+                    contactNumber = phone,
+                    email = email,
+                ) { res ->
+                    res.onSuccess { saved ->
+                        supplyDeptId = saved.id
+                        supplyDeptName = saved.name
+                        showAddStoreDialog = false
+                    }.onFailure { err ->
+                        onError(err.message ?: "Could not save store.")
+                    }
+                }
             },
         )
     }

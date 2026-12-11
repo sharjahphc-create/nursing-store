@@ -748,3 +748,83 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
   await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").get());
   await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("out_op_1").get());
 });
+
+test("Supply departments support blank phone/email, normalized IDs, safe store linking, and admin-only delete", async () => {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("clinics").doc(CLINIC_A).set({
+      name: "Clinic A", joinCode: CODE_A, ownerUid: ADMIN_A,
+      memberUids: [ADMIN_A, NURSE_A], createdAt: now, updatedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
+      uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("members").doc(NURSE_A).set({
+      uid: NURSE_A, role: "STAFF", joinCode: CODE_A, joinedAt: now,
+    });
+    await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001").set({
+      itemCode: "CS-IV-001", name: "20G IV Cannula", category: "Consumables",
+      unitOfMeasure: "Pieces", currentStock: 10, reorderLevel: 20, batchNumber: "B1",
+      expiryDate: "2028-12-20", clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], lastUpdated: now,
+    });
+  });
+
+  const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
+  const dbOutsider = testEnv.authenticatedContext(ADMIN_B).firestore();
+  const storeRef = dbNurse.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2");
+
+  // Staff member can create a store even with blank phone & email.
+  await assertSucceeds(storeRef.set({
+    name: "Store 2",
+    normalizedKey: "store2",
+    responsiblePerson: "Ahmed",
+    contactNumber: "",
+    email: "",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A],
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  // Creating with mismatched normalizedKey vs document ID is rejected.
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2_dup").set({
+      name: "Store 2",
+      normalizedKey: "store2",
+      responsiblePerson: "",
+      contactNumber: "",
+      email: "",
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff can link an existing item to Store 2 without changing stock, paired with an ITEM_UPDATED audit log.
+  const t1 = new Date(Date.now() - 1000);
+  const linkBatch = dbNurse.batch();
+  linkBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001"), {
+    supplyDepartmentId: "store2",
+    supplyDepartmentName: "Store 2",
+    lastUpdated: t1,
+  });
+  linkBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("link_store_1"), {
+    operationId: "link_store_1", operation: "ITEM_UPDATED", itemId: "CS-IV-001", "batchIds": [],
+    itemCode: "CS-IV-001", itemName: "20G IV Cannula", batchMovements: [],
+    itemStockBefore: 10, itemStockAfter: 10, quantityChanged: 0,
+    oldValues: { supplyDepartmentName: "" }, newValues: { supplyDepartmentName: "Store 2" },
+    actorFirebaseUid: NURSE_A, staffName: "Nurse", staffUserId: "", staffRole: "",
+    reason: "Supply store updated via CSV import", clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A], timestamp: t1,
+  });
+  await assertSucceeds(linkBatch.commit());
+
+  // Outsider cannot read supply_departments; Staff cannot delete; Admin can delete.
+  await assertFails(dbOutsider.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2").get());
+  await assertFails(storeRef.delete());
+  await assertSucceeds(dbAdmin.collection("clinics").doc(CLINIC_A).collection("supply_departments").doc("store2").delete());
+});
+

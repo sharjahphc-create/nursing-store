@@ -8,22 +8,42 @@ import java.time.format.DateTimeFormatter
 
 data class RowError(val line: Int, val message: String)
 
+data class ImportedStoreRecord(
+    val id: String,
+    val name: String,
+    val normalizedKey: String,
+    val responsiblePerson: String = "",
+    val contactNumber: String = "",
+    val email: String = "",
+)
+
 data class ImportPreview(
     val fileName: String = "",
     val valid: List<InventoryItem> = emptyList(),
+    val departments: List<ImportedStoreRecord> = emptyList(),
     val errors: List<RowError> = emptyList(),
     val totalRows: Int = 0,
     val fatal: String? = null,
     val datesFormattedCount: Int = 0,
     val emptyStockCount: Int = 0,
+    val duplicatesRemovedCount: Int = 0,
+    val mergedStoresCount: Int = 0,
+    val storeConflicts: List<String> = emptyList(),
+    val isSupplierOnlyLayout: Boolean = false,
 )
 
 object CsvHelper {
     const val INVENTORY_HEADER =
-        "itemCode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,batchNumber,expiryDate,discontinued"
+        "itemCode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,batchNumber,expiryDate,discontinued,supplyDepartment"
+    const val SUPPLIER_TEMPLATE_HEADER =
+        "itemCode,name,supplyDepartment,responsiblePerson,contactNumber,email"
+    private const val LOW_STOCK_HEADER =
+        "supplyDepartment,responsiblePerson,contactNumber,email,itemCode,barcode,itemName,category,unitOfMeasure,currentStock,reorderLevel,shortageQty"
     private const val TRANSACTION_HEADER =
         "timestamp,type,itemCode,itemName,quantity,staffName,wardOrSupplier,notes"
     private const val BOM = "\uFEFF" // lets Excel detect UTF-8
+
+    const val UNASSIGNED_STORE_FILTER = "__unassigned__"
 
     private const val MAX_STOCK = 10_000_000
 
@@ -48,7 +68,16 @@ object CsvHelper {
     fun inventoryFileName() = "nursing_inventory_${stamp()}.csv"
     fun transactionsFileName() = "nursing_transactions_${stamp()}.csv"
     const val TEMPLATE_FILE_NAME = "nursing_inventory_template.csv"
+    const val SUPPLIER_TEMPLATE_FILE_NAME = "nursing_supplier_list_template.csv"
     fun auditFileName() = "nursing_inventory_audit_${stamp()}.csv"
+    fun lowStockFileName(storeLabel: String = ""): String {
+        val slug = storeLabel.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32)
+        return if (slug.isEmpty()) {
+            "nursing_low_stock_request_${stamp()}.csv"
+        } else {
+            "nursing_low_stock_${slug}_${stamp()}.csv"
+        }
+    }
 
     // ---- Writing -------------------------------------------------------------
 
@@ -57,15 +86,97 @@ object CsvHelper {
 
     private fun line(vararg cells: Any): String = cells.joinToString(",") { esc(it.toString()) }
 
-    fun inventoryCsv(items: List<InventoryItem>): String = buildString {
+    fun lowStockItems(items: List<InventoryItem>): List<InventoryItem> =
+        items.filter { !it.discontinued && it.currentStock <= it.reorderLevel }
+
+    fun resolveDepartment(
+        item: InventoryItem,
+        departments: List<SupplyDepartment>,
+    ): SupplyDepartment? {
+        if (departments.isEmpty()) return null
+        if (item.supplyDepartmentId.isNotBlank()) {
+            departments.firstOrNull { it.id == item.supplyDepartmentId }?.let { return it }
+        }
+        val key = normalizeStoreKey(item.supplyDepartmentName)
+        if (key.isNotEmpty()) {
+            departments.firstOrNull {
+                it.normalizedKey == key || normalizeStoreKey(it.name) == key
+            }?.let { return it }
+        }
+        return null
+    }
+
+    fun inventoryCsv(
+        items: List<InventoryItem>,
+        departments: List<SupplyDepartment> = emptyList(),
+    ): String = buildString {
         append(BOM).append(INVENTORY_HEADER).append("\r\n")
-        items.sortedBy { it.name.lowercase() }.forEach {
+        items.sortedBy { it.name.lowercase() }.forEach { item ->
+            val storeName = resolveDepartment(item, departments)?.name?.ifBlank { item.supplyDepartmentName }
+                ?: item.supplyDepartmentName
             append(
                 line(
-                    it.itemCode, it.barcode, it.name, it.category, it.unitOfMeasure, it.currentStock,
-                    it.reorderLevel, it.batchNumber, it.expiryDate, it.discontinued,
+                    item.itemCode, item.barcode, item.name, item.category, item.unitOfMeasure,
+                    item.currentStock, item.reorderLevel, item.batchNumber, item.expiryDate,
+                    item.discontinued, storeName,
                 )
             ).append("\r\n")
+        }
+    }
+
+    fun lowStockRequestCsv(
+        items: List<InventoryItem>,
+        departments: List<SupplyDepartment>,
+        filterDepartmentId: String? = null,
+    ): String {
+        val targetDept = filterDepartmentId
+            ?.takeIf { it != UNASSIGNED_STORE_FILTER }
+            ?.let { id -> departments.firstOrNull { it.id == id } }
+        val targetKey = targetDept?.let { it.normalizedKey.ifBlank { normalizeStoreKey(it.name) } }.orEmpty()
+
+        val rows = lowStockItems(items).mapNotNull { item ->
+            val dept = resolveDepartment(item, departments)
+            val storeName = dept?.name?.ifBlank { item.supplyDepartmentName }
+                ?: item.supplyDepartmentName
+            val itemStoreKey = dept?.normalizedKey?.ifBlank { normalizeStoreKey(storeName) }
+                ?: normalizeStoreKey(storeName)
+
+            val matchesFilter = when (filterDepartmentId) {
+                null -> true
+                UNASSIGNED_STORE_FILTER -> dept == null && storeName.isBlank()
+                else -> dept?.id == filterDepartmentId || (targetKey.isNotEmpty() && itemStoreKey == targetKey)
+            }
+            if (!matchesFilter) return@mapNotNull null
+
+            Triple(storeName, dept, item)
+        }.sortedWith(
+            compareBy<Triple<String, SupplyDepartment?, InventoryItem>>(
+                { it.first.ifBlank { "zzzz" }.lowercase() },
+                { it.third.name.lowercase() },
+            )
+        )
+
+        return buildString {
+            append(BOM).append(LOW_STOCK_HEADER).append("\r\n")
+            rows.forEach { (storeName, dept, item) ->
+                val shortage = (item.reorderLevel - item.currentStock).coerceAtLeast(0)
+                append(
+                    line(
+                        storeName.ifBlank { "Unassigned" },
+                        dept?.responsiblePerson.orEmpty(),
+                        dept?.contactNumber.orEmpty(),
+                        dept?.email.orEmpty(),
+                        item.itemCode,
+                        item.barcode,
+                        item.name,
+                        item.category,
+                        item.unitOfMeasure,
+                        item.currentStock,
+                        item.reorderLevel,
+                        shortage,
+                    )
+                ).append("\r\n")
+            }
         }
     }
 
@@ -116,9 +227,16 @@ object CsvHelper {
 
     fun template(): String = buildString {
         append(BOM).append(INVENTORY_HEADER).append("\r\n")
-        append("CS-IV-001,8901234500012,20G IV Cannula,Consumables,Pieces,240,100,CN2406A,2028-02-29,false\r\n")
-        append("CS-PPE-002,8901234500029,\"Nitrile Gloves, Medium\",PPE,Boxes,18,20,GL-8841,2028-10-31,false\r\n")
-        append("CS-EQP-005,8901234500050,Digital Thermometer,Equipment,Pieces,6,2,,,false\r\n")
+        append("CS-IV-001,8901234500012,20G IV Cannula,Consumables,Pieces,240,100,CN2406A,2028-02-29,false,Store 2\r\n")
+        append("CS-PPE-002,8901234500029,\"Nitrile Gloves, Medium\",PPE,Boxes,18,20,GL-8841,2028-10-31,false,Store 2\r\n")
+        append("CS-EQP-005,8901234500050,Digital Thermometer,Equipment,Pieces,6,2,,,false,Equipment Store\r\n")
+    }
+
+    fun supplierTemplate(): String = buildString {
+        append(BOM).append(SUPPLIER_TEMPLATE_HEADER).append("\r\n")
+        append("CS-IV-001,20G IV Cannula,Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org\r\n")
+        append("CS-PPE-002,\"Nitrile Gloves, Medium\",Store 2,Ahmed Ali,0501234567,ahmed.ali@clinic.org\r\n")
+        append("CS-IVF-003,0.9% Sodium Chloride 500 ml,Store 1,Sara Hassan,,\r\n")
     }
 
     // ---- Reading -------------------------------------------------------------
@@ -196,6 +314,16 @@ object CsvHelper {
         val codeIdx = explicitCodeIdx ?: explicitBarcodeIdx
         val barcodeIdx = if (explicitCodeIdx != null) explicitBarcodeIdx else null
         val nameIdx = colIndex("name", "itemname", "product", "productname", "description", "item")
+        val storeIdx = colIndex(
+            "supplydepartment", "department", "store", "storelocation", "location",
+            "supplier", "supplierstore", "supplystore", "dept",
+        )
+        val personIdx = colIndex(
+            "responsibleperson", "responsible", "contactperson", "person",
+            "preparedby", "assignedperson", "suppliercontact",
+        )
+        val phoneIdx = colIndex("contactnumber", "contact", "phone", "phonenumber", "mobile", "tel", "telephone")
+        val emailIdx = colIndex("email", "emailaddress", "mail")
         val categoryIdx = colIndex("category", "cat", "type", "group")
         val unitIdx = colIndex("unitofmeasure", "unit", "uom", "units", "measure")
         val stockIdx = colIndex("currentstock", "stock", "qty", "quantity", "onhand", "balance", "count")
@@ -207,15 +335,23 @@ object CsvHelper {
         val missing = buildList {
             if (codeIdx == null) add("itemCode")
             if (nameIdx == null) add("name")
+            if (storeIdx == null) add("supplyDepartment")
         }
         if (missing.isNotEmpty()) {
             return ImportPreview(
                 fileName = fileName,
-                fatal = "Missing required column(s): ${missing.joinToString()}. Use the sample template for the exact format.",
+                fatal = "Missing required column(s): ${missing.joinToString()}. Use a downloadable template for the exact format.",
             )
         }
 
+        val isSupplierOnlyLayout = stockIdx == null && reorderIdx == null &&
+            batchIdx == null && expiryIdx == null && categoryIdx == null && unitIdx == null
+
         fun cell(r: List<String>, idx: Int?): String = idx?.let { r.getOrNull(it) }?.trim().orEmpty()
+        fun optionalCell(r: List<String>, idx: Int?, maxLen: Int): String {
+            val raw = cell(r, idx)
+            return if (isBlankValue(raw)) "" else raw.take(maxLen)
+        }
 
         val dataRows = rows.drop(1)
         val preferDayFirst = detectColumnPrefersDayFirst(
@@ -223,12 +359,15 @@ object CsvHelper {
         )
 
         val valid = LinkedHashMap<String, InventoryItem>()
-        val firstSeen = HashMap<String, Int>()
+        val departmentsByKey = LinkedHashMap<String, ImportedStoreRecord>()
         val firstSeenBarcode = HashMap<String, Int>()
         val errors = mutableListOf<RowError>()
+        val conflicts = LinkedHashSet<String>()
         var counted = 0
         var datesFormatted = 0
         var emptyStockDefaults = 0
+        var duplicatesRemoved = 0
+        var storeMentions = 0
 
         dataRows.forEachIndexed { i, r ->
             val lineNo = i + 2
@@ -236,10 +375,19 @@ object CsvHelper {
             counted++
 
             val code = cell(r, codeIdx).take(128)
-            val rawBarcode = cell(r, barcodeIdx)
-            val barcode = if (isBlankValue(rawBarcode)) "" else rawBarcode.take(128)
+            val barcode = optionalCell(r, barcodeIdx, 128)
             val barcodeKey = barcode.lowercase()
             val name = cell(r, nameIdx).take(200)
+
+            val rawStore = cell(r, storeIdx)
+            val storeName = if (isBlankValue(rawStore)) "" else rawStore.replace(Regex("\\s+"), " ").trim().take(120)
+            val storeKey = normalizeStoreKey(storeName)
+            val deptId = if (storeName.isNotEmpty()) supplyDepartmentDocId(storeName) else ""
+
+            val person = optionalCell(r, personIdx, 100)
+            val phone = optionalCell(r, phoneIdx, 40)
+            val email = optionalCell(r, emailIdx, 150)
+
             val stockRaw = cell(r, stockIdx)
             val stockWasBlank = isBlankValue(stockRaw)
             val stock = parseWholeNumber(stockRaw)
@@ -257,15 +405,14 @@ object CsvHelper {
             val problem = when {
                 code.isEmpty() -> "itemCode is empty"
                 name.isEmpty() -> "name is empty"
+                storeName.isEmpty() || storeKey.isEmpty() -> "store location is empty"
                 stock == null || stock < 0 || stock > MAX_STOCK ->
                     "currentStock '$stockRaw' must be a whole number (0 or more)"
                 reorder == null || reorder < 0 || reorder > MAX_STOCK ->
                     "reorderLevel '$reorderRaw' must be a whole number (0 or more)"
                 !expiryParsed.valid ->
                     "expiryDate '$expiryRaw' could not be recognized as a valid date"
-                docId in firstSeen ->
-                    "duplicate of itemCode on row ${firstSeen[docId]}"
-                barcodeKey.isNotEmpty() && barcodeKey in firstSeenBarcode ->
+                docId !in valid && barcodeKey.isNotEmpty() && barcodeKey in firstSeenBarcode ->
                     "duplicate barcode '$barcode' already used on row ${firstSeenBarcode[barcodeKey]}"
                 else -> null
             }
@@ -273,33 +420,92 @@ object CsvHelper {
             if (problem != null) {
                 errors += RowError(lineNo, problem)
             } else {
-                firstSeen[docId] = lineNo
-                if (barcodeKey.isNotEmpty()) firstSeenBarcode[barcodeKey] = lineNo
-                if (stockWasBlank) emptyStockDefaults++
-                if (expiryParsed.reformatted) datesFormatted++
+                storeMentions++
+                val existingStore = departmentsByKey[storeKey]
+                if (existingStore == null) {
+                    departmentsByKey[storeKey] = ImportedStoreRecord(
+                        id = deptId,
+                        name = storeName,
+                        normalizedKey = storeKey,
+                        responsiblePerson = person,
+                        contactNumber = phone,
+                        email = email,
+                    )
+                } else {
+                    val preferredName = when {
+                        existingStore.name.none(Char::isWhitespace) && storeName.any(Char::isWhitespace) -> storeName
+                        existingStore.name.none(Char::isUpperCase) && storeName.any(Char::isUpperCase) -> storeName
+                        else -> existingStore.name
+                    }
+                    if (person.isNotEmpty() && existingStore.responsiblePerson.isNotEmpty() &&
+                        !person.equals(existingStore.responsiblePerson, ignoreCase = true)
+                    ) {
+                        conflicts += "${preferredName}: different responsible person on row $lineNo (kept '${existingStore.responsiblePerson}')"
+                    }
+                    if (phone.isNotEmpty() && existingStore.contactNumber.isNotEmpty() &&
+                        phone.replace(Regex("[^0-9+]"), "") != existingStore.contactNumber.replace(Regex("[^0-9+]"), "")
+                    ) {
+                        conflicts += "${preferredName}: different phone number on row $lineNo (kept '${existingStore.contactNumber}')"
+                    }
+                    if (email.isNotEmpty() && existingStore.email.isNotEmpty() &&
+                        !email.equals(existingStore.email, ignoreCase = true)
+                    ) {
+                        conflicts += "${preferredName}: different email on row $lineNo (kept '${existingStore.email}')"
+                    }
+                    departmentsByKey[storeKey] = existingStore.copy(
+                        name = preferredName,
+                        responsiblePerson = existingStore.responsiblePerson.ifBlank { person },
+                        contactNumber = existingStore.contactNumber.ifBlank { phone },
+                        email = existingStore.email.ifBlank { email },
+                    )
+                }
 
-                valid[docId] = InventoryItem(
-                    id = docId,
-                    itemCode = code,
-                    barcode = barcode,
-                    name = name,
-                    category = cell(r, categoryIdx).ifEmpty { "Consumables" }.take(80),
-                    unitOfMeasure = cell(r, unitIdx).ifEmpty { "Pieces" }.take(40),
-                    currentStock = stock!!,
-                    reorderLevel = reorder!!,
-                    batchNumber = cell(r, batchIdx).take(80),
-                    expiryDate = expiryParsed.isoDate.take(20),
-                    discontinued = discontinued,
-                )
+                if (docId in valid) {
+                    // Automatically remove duplicate itemCode rows (keep the first valid occurrence).
+                    duplicatesRemoved++
+                } else {
+                    if (barcodeKey.isNotEmpty()) firstSeenBarcode[barcodeKey] = lineNo
+                    if (stockIdx != null && stockWasBlank) emptyStockDefaults++
+                    if (expiryParsed.reformatted) datesFormatted++
+
+                    valid[docId] = InventoryItem(
+                        id = docId,
+                        itemCode = code,
+                        barcode = barcode,
+                        name = name,
+                        category = cell(r, categoryIdx).ifEmpty { "Consumables" }.take(80),
+                        unitOfMeasure = cell(r, unitIdx).ifEmpty { "Pieces" }.take(40),
+                        currentStock = stock!!,
+                        reorderLevel = reorder!!,
+                        batchNumber = cell(r, batchIdx).take(80),
+                        expiryDate = expiryParsed.isoDate.take(20),
+                        supplyDepartmentId = deptId,
+                        supplyDepartmentName = departmentsByKey[storeKey]!!.name,
+                        discontinued = discontinued,
+                    )
+                }
             }
         }
+
+        val canonicalNamesByKey = departmentsByKey.mapValues { it.value.name }
+        val normalizedItems = valid.values.map { item ->
+            val key = normalizeStoreKey(item.supplyDepartmentName)
+            val canonical = canonicalNamesByKey[key] ?: item.supplyDepartmentName
+            item.copy(supplyDepartmentName = canonical)
+        }
+
         return ImportPreview(
             fileName = fileName,
-            valid = valid.values.toList(),
+            valid = normalizedItems,
+            departments = departmentsByKey.values.toList(),
             errors = errors,
             totalRows = counted,
             datesFormattedCount = datesFormatted,
             emptyStockCount = emptyStockDefaults,
+            duplicatesRemovedCount = duplicatesRemoved,
+            mergedStoresCount = (storeMentions - departmentsByKey.size).coerceAtLeast(0),
+            storeConflicts = conflicts.toList(),
+            isSupplierOnlyLayout = isSupplierOnlyLayout,
         )
     }
 

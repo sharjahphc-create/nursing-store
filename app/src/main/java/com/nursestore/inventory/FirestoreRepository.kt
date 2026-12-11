@@ -26,6 +26,13 @@ sealed interface CodeLookupResult {
     data class ClinicJoin(val clinicId: String, val clinicName: String, val code: String) : CodeLookupResult
 }
 
+data class CatalogImportSummary(
+    val createdCount: Int = 0,
+    val updatedCount: Int = 0,
+    val unchangedCount: Int = 0,
+    val storesSyncedCount: Int = 0,
+)
+
 class FirestoreRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -51,6 +58,7 @@ class FirestoreRepository(
         ?: "Authenticated user"
     private fun usersRef(clinicId: String) = clinicDoc(clinicId).collection("store_users")
     private fun membersRef(clinicId: String) = clinicDoc(clinicId).collection("members")
+    private fun deptsRef(clinicId: String) = clinicDoc(clinicId).collection("supply_departments")
 
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw InventoryException("Please sign in with Google to continue.")
@@ -364,9 +372,10 @@ class FirestoreRepository(
             val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
             val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            val deptDocs = deptsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
 
             val staleRefs = buildList {
-                (userDocs + itemDocs + batchDocs + txDocs).forEach { doc ->
+                (userDocs + itemDocs + batchDocs + txDocs + deptDocs).forEach { doc ->
                     val current = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
                     if (current != targetSet) add(doc.reference)
                 }
@@ -404,6 +413,7 @@ class FirestoreRepository(
                 val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
                 val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
                 val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val deptDocs = deptsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
                 val auditDocs = auditRef(clinicId).get().await().documents
 
                 val inviteRefs = userDocs
@@ -431,6 +441,7 @@ class FirestoreRepository(
                     addAll(itemDocs.map { it.reference })
                     addAll(batchDocs.map { it.reference })
                     addAll(txDocs.map { it.reference })
+                    addAll(deptDocs.map { it.reference })
                     addAll(auditDocs.map { it.reference })
                     addAll(inviteRefs)
                     addAll(userDocs.map { it.reference })
@@ -607,6 +618,99 @@ class FirestoreRepository(
                 throw (fs ?: error)
             }
     }
+
+    fun observeSupplyDepartments(clinicId: String): Flow<List<SupplyDepartment>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || clinicId.isBlank()) return flow { emit(emptyList()) }
+        return deptsRef(clinicId)
+            .whereArrayContains("memberUids", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(SupplyDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.name.lowercase() }
+            }
+            .catch { error ->
+                val fs = unwrapFirestoreError(error)
+                if (fs == null && error is CancellationException) throw error
+                if (auth.currentUser != null) {
+                    handleFirestoreError(fs ?: error, OperationType.LIST, "clinics/$clinicId/supply_departments")
+                }
+                throw (fs ?: error)
+            }
+    }
+
+    suspend fun saveSupplyDepartment(
+        clinicId: String,
+        name: String,
+        responsiblePerson: String,
+        contactNumber: String,
+        email: String,
+        existingId: String? = null,
+    ): Result<SupplyDepartment> =
+        guarded(OperationType.WRITE, "clinics/$clinicId/supply_departments") {
+            val cleanName = name.trim().replace(Regex("\\s+"), " ").take(120)
+            require(cleanName.isNotEmpty()) { "Store location name is required." }
+            val normalizedKey = normalizeStoreKey(cleanName)
+            require(normalizedKey.isNotEmpty()) { "Store location name must contain letters or numbers." }
+            val deptId = existingId?.trim()?.takeIf { it.isNotBlank() } ?: supplyDepartmentDocId(cleanName)
+            val cleanPerson = responsiblePerson.trim().take(100)
+            val cleanPhone = contactNumber.trim().take(40)
+            val cleanEmail = email.trim().take(150)
+            val members = clinicMembers(clinicId)
+            val ref = deptsRef(clinicId).document(deptId)
+
+            db.runTransaction { t ->
+                val snap = t.get(ref)
+                if (snap.exists()) {
+                    t.update(
+                        ref,
+                        mapOf(
+                            "name" to cleanName,
+                            "normalizedKey" to normalizedKey,
+                            "responsiblePerson" to cleanPerson,
+                            "contactNumber" to cleanPhone,
+                            "email" to cleanEmail,
+                            "memberUids" to members,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else {
+                    t.set(
+                        ref,
+                        mapOf(
+                            "name" to cleanName,
+                            "normalizedKey" to normalizedKey,
+                            "responsiblePerson" to cleanPerson,
+                            "contactNumber" to cleanPhone,
+                            "email" to cleanEmail,
+                            "clinicId" to clinicId,
+                            "memberUids" to members,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                Unit
+            }.await()
+
+            SupplyDepartment(
+                id = deptId,
+                name = cleanName,
+                normalizedKey = normalizedKey,
+                responsiblePerson = cleanPerson,
+                contactNumber = cleanPhone,
+                email = cleanEmail,
+                clinicId = clinicId,
+                memberUids = members,
+            )
+        }
+
+    suspend fun deleteSupplyDepartment(clinicId: String, deptId: String): Result<Unit> =
+        guarded(OperationType.DELETE, "clinics/$clinicId/supply_departments/$deptId") {
+            require(deptId.isNotBlank()) { "Missing store ID." }
+            deptsRef(clinicId).document(deptId).delete().await()
+            Unit
+        }
 
     // ---- Store Users & PIN Management (Clinic-Scoped) ------------------------
 
@@ -1064,6 +1168,8 @@ class FirestoreRepository(
                 "batchNumber" to item.batchNumber.trim().take(80),
                 "mfgDate" to item.mfgDate.trim().take(20),
                 "expiryDate" to item.expiryDate.trim().take(20),
+                "supplyDepartmentId" to item.supplyDepartmentId.trim().take(128),
+                "supplyDepartmentName" to item.supplyDepartmentName.trim().take(120),
                 "memberUids" to members,
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
@@ -1088,6 +1194,8 @@ class FirestoreRepository(
                     "batchNumber" to before.getString("batchNumber").orEmpty(),
                     "mfgDate" to before.getString("mfgDate").orEmpty(),
                     "expiryDate" to before.getString("expiryDate").orEmpty(),
+                    "supplyDepartmentId" to before.getString("supplyDepartmentId").orEmpty(),
+                    "supplyDepartmentName" to before.getString("supplyDepartmentName").orEmpty(),
                     "discontinued" to (before.getBoolean("discontinued") ?: false),
                 )
                 val newValues = mapOf<String, Any>(
@@ -1102,6 +1210,8 @@ class FirestoreRepository(
                     "batchNumber" to updates["batchNumber"].toString(),
                     "mfgDate" to updates["mfgDate"].toString(),
                     "expiryDate" to updates["expiryDate"].toString(),
+                    "supplyDepartmentId" to updates["supplyDepartmentId"].toString(),
+                    "supplyDepartmentName" to updates["supplyDepartmentName"].toString(),
                     "discontinued" to (updates["discontinued"] as? Boolean ?: (before.getBoolean("discontinued") ?: false)),
                 )
                 t.update(itemRef, updates)
@@ -1194,84 +1304,231 @@ class FirestoreRepository(
         }
 
     suspend fun importItems(clinicId: String, list: List<InventoryItem>): Result<Int> =
+        importCatalog(clinicId, list, emptyList()).map { it.createdCount + it.updatedCount }
+
+    /**
+     * Upserts normalized supply departments and imports catalog items safely:
+     * - New itemCodes are created atomically with opening batch + CSV_IMPORT audit log.
+     * - Existing itemCodes NEVER overwrite currentStock, reorderLevel, or batches;
+     *   they only update supply store assignment (and fill blank barcode) with an ITEM_UPDATED audit log.
+     * - Blank phone/person/email values never overwrite already-saved store details.
+     */
+    suspend fun importCatalog(
+        clinicId: String,
+        items: List<InventoryItem>,
+        departments: List<ImportedStoreRecord>,
+    ): Result<CatalogImportSummary> =
         guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items") {
             val members = clinicMembers(clinicId)
-            val ids = list.map { docIdFor(it.itemCode) }
-            if (ids.distinct().size != ids.size) {
-                throw InventoryException("The import contains duplicate item codes. Correct the CSV and try again.")
-            }
-            val existingCodes = mutableListOf<String>()
-            ids.forEachIndexed { index, id ->
-                if (itemsRef(clinicId).document(id).get().await().exists()) {
-                    existingCodes += list[index].itemCode
-                }
-            }
-            if (existingCodes.isNotEmpty()) {
-                throw InventoryException(
-                    "Import cancelled. These item codes already exist: ${existingCodes.take(8).joinToString(", ")}" +
-                        if (existingCodes.size > 8) " and ${existingCodes.size - 8} more." else "."
-                )
+            val actorUid = requireUserId()
+            val actorName = authenticatedActorName().take(100)
+
+            // 1. Upsert merged supply stores (ignoring blank contact fields).
+            val canonicalByKey = mutableMapOf<String, Pair<String, String>>()
+            var storesSynced = 0
+            departments.distinctBy { it.normalizedKey.ifBlank { it.id } }.forEach { incomingDept ->
+                val cleanName = incomingDept.name.trim().replace(Regex("\\s+"), " ").take(120)
+                val key = incomingDept.normalizedKey.ifBlank { normalizeStoreKey(cleanName) }
+                val deptId = incomingDept.id.ifBlank { supplyDepartmentDocId(cleanName) }
+                if (cleanName.isBlank() || deptId.isBlank()) return@forEach
+
+                val deptRef = deptsRef(clinicId).document(deptId)
+                val resolvedName = db.runTransaction { t ->
+                    val snap = t.get(deptRef)
+                    if (snap.exists()) {
+                        val existingName = snap.getString("name").orEmpty().trim()
+                        val existingPerson = snap.getString("responsiblePerson").orEmpty().trim()
+                        val existingPhone = snap.getString("contactNumber").orEmpty().trim()
+                        val existingEmail = snap.getString("email").orEmpty().trim()
+
+                        val mergedName = when {
+                            existingName.isBlank() -> cleanName
+                            existingName.none(Char::isWhitespace) && cleanName.any(Char::isWhitespace) -> cleanName
+                            else -> existingName
+                        }
+                        val mergedPerson = incomingDept.responsiblePerson.trim().ifBlank { existingPerson }.take(100)
+                        val mergedPhone = incomingDept.contactNumber.trim().ifBlank { existingPhone }.take(40)
+                        val mergedEmail = incomingDept.email.trim().ifBlank { existingEmail }.take(150)
+
+                        t.update(
+                            deptRef,
+                            mapOf(
+                                "name" to mergedName,
+                                "normalizedKey" to key,
+                                "responsiblePerson" to mergedPerson,
+                                "contactNumber" to mergedPhone,
+                                "email" to mergedEmail,
+                                "memberUids" to members,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        mergedName
+                    } else {
+                        t.set(
+                            deptRef,
+                            mapOf(
+                                "name" to cleanName,
+                                "normalizedKey" to key,
+                                "responsiblePerson" to incomingDept.responsiblePerson.trim().take(100),
+                                "contactNumber" to incomingDept.contactNumber.trim().take(40),
+                                "email" to incomingDept.email.trim().take(150),
+                                "clinicId" to clinicId,
+                                "memberUids" to members,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        cleanName
+                    }
+                }.await()
+                canonicalByKey[key] = deptId to resolvedName
+                storesSynced++
             }
 
-            // Imports are create-only: existing stock must never be silently overwritten.
-            // Each item, its opening batch, movement history and audit event commit atomically.
-            list.forEach { item ->
-                val itemId = docIdFor(item.itemCode)
+            // 2. Import deduplicated items one transaction at a time.
+            var createdCount = 0
+            var updatedCount = 0
+            var unchangedCount = 0
+            val seenDocIds = HashSet<String>()
+
+            items.forEach { rawItem ->
+                val itemId = docIdFor(rawItem.itemCode)
+                if (!seenDocIds.add(itemId)) return@forEach
+
+                val storeKey = normalizeStoreKey(rawItem.supplyDepartmentName)
+                val resolvedStore = canonicalByKey[storeKey]
+                val effectiveDeptId = resolvedStore?.first ?: rawItem.supplyDepartmentId.trim().take(128)
+                val effectiveDeptName = resolvedStore?.second ?: rawItem.supplyDepartmentName.trim().take(120)
+                val item = rawItem.copy(
+                    supplyDepartmentId = effectiveDeptId,
+                    supplyDepartmentName = effectiveDeptName,
+                )
+
                 val itemRef = itemsRef(clinicId).document(itemId)
                 val batchRef = batchesRef(clinicId).document()
-                val txRef = txRef(clinicId).document()
-                val auditLogRef = auditRef(clinicId).document(txRef.id)
+                val txDocRef = txRef(clinicId).document()
+                val auditLogRef = auditRef(clinicId).document(txDocRef.id)
                 val shouldCreateBatch = item.currentStock > 0 || item.batchNumber.isNotBlank() ||
                     item.expiryDate.isNotBlank() || item.mfgDate.isNotBlank()
 
-                db.runTransaction { t ->
-                    if (t.get(itemRef).exists()) {
-                        throw InventoryException("Import stopped: item code ${item.itemCode} already exists. Existing stock was not changed. Import new items separately and use Stock IN or an approved adjustment for existing items.")
-                    }
-                    t.set(itemRef, item.copy(lastStockOperationId = txRef.id).toMap(clinicId, members))
-                    if (shouldCreateBatch) {
-                        val batch = InventoryBatch(
-                            id = batchRef.id, itemId = itemId, itemCode = item.itemCode,
-                            batchNumber = item.batchNumber, mfgDate = item.mfgDate,
-                            expiryDate = item.expiryDate, quantity = item.currentStock.coerceIn(0, 10_000_000),
-                            dateReceived = LocalDate.now().toString(),
-                        )
-                        t.set(batchRef, batch.toCreateMap(clinicId, members, txRef.id))
-                    }
-                    val initialQty = item.currentStock.coerceIn(0, 10_000_000)
-                    if (initialQty > 0) {
-                        t.set(txRef, mapOf(
+                val outcome = db.runTransaction { t ->
+                    val existingSnap = t.get(itemRef)
+                    if (!existingSnap.exists()) {
+                        t.set(itemRef, item.copy(lastStockOperationId = txDocRef.id).toMap(clinicId, members))
+                        if (shouldCreateBatch) {
+                            val batch = InventoryBatch(
+                                id = batchRef.id, itemId = itemId, itemCode = item.itemCode,
+                                batchNumber = item.batchNumber, mfgDate = item.mfgDate,
+                                expiryDate = item.expiryDate, quantity = item.currentStock.coerceIn(0, 10_000_000),
+                                dateReceived = LocalDate.now().toString(),
+                            )
+                            t.set(batchRef, batch.toCreateMap(clinicId, members, txDocRef.id))
+                        }
+                        val initialQty = item.currentStock.coerceIn(0, 10_000_000)
+                        if (initialQty > 0) {
+                            t.set(txDocRef, mapOf(
+                                "itemId" to itemId, "itemCode" to item.itemCode.take(128),
+                                "itemName" to item.name.take(200), "type" to TxType.IN,
+                                "auditOperationId" to txDocRef.id,
+                                "quantity" to initialQty, "staffName" to "CSV Import",
+                                "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
+                                "clinicId" to clinicId, "memberUids" to members,
+                                "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance imported from CSV",
+                            ))
+                        }
+                        t.set(auditLogRef, mapOf(
+                            "operationId" to txDocRef.id, "operation" to "CSV_IMPORT",
                             "itemId" to itemId, "itemCode" to item.itemCode.take(128),
-                            "itemName" to item.name.take(200), "type" to TxType.IN,
-                            "auditOperationId" to txRef.id,
-                            "quantity" to initialQty, "staffName" to "CSV Import",
-                            "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
+                            "itemName" to item.name.take(200),
+                            "batchIds" to if (shouldCreateBatch) listOf(batchRef.id) else emptyList<String>(),
+                            "batchMovements" to if (shouldCreateBatch) listOf(mapOf(
+                                "batchId" to batchRef.id, "batchNumber" to item.batchNumber.take(80),
+                                "quantityBefore" to 0, "quantityAfter" to initialQty,
+                                "quantityChanged" to initialQty, "changeType" to "CSV_IMPORT",
+                            )) else emptyList<Map<String, Any>>(),
+                            "itemStockBefore" to 0, "itemStockAfter" to initialQty,
+                            "quantityChanged" to initialQty, "oldValues" to emptyMap<String, Any>(),
+                            "newValues" to mapOf(
+                                "name" to item.name,
+                                "unitOfMeasure" to item.unitOfMeasure,
+                                "supplyDepartmentName" to item.supplyDepartmentName,
+                            ),
+                            "actorFirebaseUid" to actorUid, "staffName" to "CSV Import",
+                            "staffUserId" to "", "staffRole" to "", "reason" to "New item imported from CSV",
                             "clinicId" to clinicId, "memberUids" to members,
-                            "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance imported from CSV",
+                            "timestamp" to FieldValue.serverTimestamp(),
                         ))
+                        1 // created
+                    } else {
+                        // Existing item: NEVER alter currentStock, batchRevision, or batches.
+                        // Safely update only supply store linkage (and blank barcode if CSV provided one).
+                        val existingDeptId = existingSnap.getString("supplyDepartmentId").orEmpty()
+                        val existingDeptName = existingSnap.getString("supplyDepartmentName").orEmpty()
+                        val existingBarcode = existingSnap.getString("barcode").orEmpty()
+                        val existingStock = (existingSnap.getLong("currentStock") ?: 0L).toInt()
+                        val existingName = existingSnap.getString("name").orEmpty().ifBlank { item.name }
+                        val existingCode = existingSnap.getString("itemCode").orEmpty().ifBlank { item.itemCode }
+
+                        val updateFields = mutableMapOf<String, Any>()
+                        val oldValues = mutableMapOf<String, Any>()
+                        val newValues = mutableMapOf<String, Any>()
+
+                        if (effectiveDeptId.isNotBlank() &&
+                            (existingDeptId != effectiveDeptId || existingDeptName != effectiveDeptName)
+                        ) {
+                            updateFields["supplyDepartmentId"] = effectiveDeptId
+                            updateFields["supplyDepartmentName"] = effectiveDeptName
+                            oldValues["supplyDepartmentId"] = existingDeptId
+                            oldValues["supplyDepartmentName"] = existingDeptName
+                            newValues["supplyDepartmentId"] = effectiveDeptId
+                            newValues["supplyDepartmentName"] = effectiveDeptName
+                        }
+                        val cleanBarcode = item.barcode.trim().take(128)
+                        if (existingBarcode.isBlank() && cleanBarcode.isNotBlank()) {
+                            updateFields["barcode"] = cleanBarcode
+                            oldValues["barcode"] = existingBarcode
+                            newValues["barcode"] = cleanBarcode
+                        }
+
+                        if (updateFields.isEmpty()) {
+                            0 // unchanged
+                        } else {
+                            updateFields["memberUids"] = members
+                            updateFields["lastUpdated"] = FieldValue.serverTimestamp()
+                            t.update(itemRef, updateFields)
+                            t.set(auditLogRef, mapOf(
+                                "operationId" to txDocRef.id, "operation" to "ITEM_UPDATED",
+                                "itemId" to itemId, "itemCode" to existingCode.take(128),
+                                "itemName" to existingName.take(200),
+                                "batchIds" to emptyList<String>(),
+                                "batchMovements" to emptyList<Map<String, Any>>(),
+                                "itemStockBefore" to existingStock, "itemStockAfter" to existingStock,
+                                "quantityChanged" to 0,
+                                "oldValues" to oldValues, "newValues" to newValues,
+                                "actorFirebaseUid" to actorUid, "staffName" to actorName,
+                                "staffUserId" to "", "staffRole" to "",
+                                "reason" to "Supply store updated via CSV import",
+                                "clinicId" to clinicId, "memberUids" to members,
+                                "timestamp" to FieldValue.serverTimestamp(),
+                            ))
+                            2 // updated
+                        }
                     }
-                    t.set(auditLogRef, mapOf(
-                        "operationId" to txRef.id, "operation" to "CSV_IMPORT",
-                        "itemId" to itemId, "itemCode" to item.itemCode.take(128),
-                        "itemName" to item.name.take(200),
-                        "batchIds" to if (shouldCreateBatch) listOf(batchRef.id) else emptyList<String>(),
-                        "batchMovements" to if (shouldCreateBatch) listOf(mapOf(
-                            "batchId" to batchRef.id, "batchNumber" to item.batchNumber.take(80),
-                            "quantityBefore" to 0, "quantityAfter" to initialQty,
-                            "quantityChanged" to initialQty, "changeType" to "CSV_IMPORT",
-                        )) else emptyList<Map<String, Any>>(),
-                        "itemStockBefore" to 0, "itemStockAfter" to initialQty,
-                        "quantityChanged" to initialQty, "oldValues" to emptyMap<String, Any>(),
-                        "newValues" to mapOf("name" to item.name, "unitOfMeasure" to item.unitOfMeasure),
-                        "actorFirebaseUid" to requireUserId(), "staffName" to "CSV Import",
-                        "staffUserId" to "", "staffRole" to "", "reason" to "New item imported from CSV",
-                        "clinicId" to clinicId, "memberUids" to members,
-                        "timestamp" to FieldValue.serverTimestamp(),
-                    ))
-                    Unit
                 }.await()
+
+                when (outcome) {
+                    1 -> createdCount++
+                    2 -> updatedCount++
+                    else -> unchangedCount++
+                }
             }
-            list.size
+
+            CatalogImportSummary(
+                createdCount = createdCount,
+                updatedCount = updatedCount,
+                unchangedCount = unchangedCount,
+                storesSyncedCount = storesSynced,
+            )
         }
 
     suspend fun seedSamples(clinicId: String): Result<Int> {
@@ -1898,6 +2155,8 @@ class FirestoreRepository(
         }
         if (fs?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
             return when {
+                path.contains("supply_departments") ->
+                    InventoryException("Permission denied while saving supply store details. Check your clinic access and try again.")
                 path.contains("store_users") || path.contains("clinic_invites") ->
                     InventoryException("Permission denied. Only this clinic's Admin can manage users and PINs.")
                 path.contains("inventory_batches") ->
@@ -1927,6 +2186,8 @@ class FirestoreRepository(
         "batchNumber" to batchNumber.trim().take(80),
         "mfgDate" to mfgDate.trim().take(20),
         "expiryDate" to expiryDate.trim().take(20),
+        "supplyDepartmentId" to supplyDepartmentId.trim().take(128),
+        "supplyDepartmentName" to supplyDepartmentName.trim().take(120),
         "discontinued" to discontinued,
         "clinicId" to clinicId,
         "memberUids" to memberUids.distinct().take(50),

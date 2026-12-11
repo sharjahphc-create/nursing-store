@@ -101,12 +101,28 @@ fun HomeScreen(
     val unknown by vm.unknownCode.collectAsStateWithLifecycle()
     val activeUser by vm.activeStoreUser.collectAsStateWithLifecycle()
     val isFirebaseAdmin by vm.isFirebaseAdmin.collectAsStateWithLifecycle()
+    val departments by vm.supplyDepartments.collectAsStateWithLifecycle()
     val adminAlerts by vm.adminStockAlerts.collectAsStateWithLifecycle()
     val unreadCount by vm.unreadAdminAlertCount.collectAsStateWithLifecycle()
     var showAlertsSheet by remember { mutableStateOf(false) }
     var barcodeToLink by remember { mutableStateOf<String?>(null) }
+    var pendingLowStockCsv by remember { mutableStateOf<String?>(null) }
+    var showLowStockChooser by remember { mutableStateOf(false) }
     val showAdminBell = activeUser?.isAdminRole == true || isFirebaseAdmin
     val cs = MaterialTheme.colorScheme
+
+    val lowStockSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val data = pendingLowStockCsv
+        pendingLowStockCsv = null
+        if (uri != null && data != null) vm.writeText(uri, data)
+    }
+
+    fun exportLowStock(filterDepartmentId: String?) {
+        vm.prepareLowStockExport(filterDepartmentId) { csvText, fileName ->
+            pendingLowStockCsv = csvText
+            lowStockSaver.launch(fileName)
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().background(cs.background),
@@ -234,19 +250,62 @@ fun HomeScreen(
                     onSeed = vm::seedSamples,
                 )
             }
-            else -> items(visible, key = { it.id }) { item ->
-                val canManageDiscontinued = isFirebaseAdmin && activeUser?.isAdminRole == true
-                val activeBatchCount = batchesByItem[item.id]?.count { it.quantity > 0 } ?: 0
-                ItemRow(
-                    item = item,
-                    activeBatchCount = activeBatchCount,
-                    canManageDiscontinued = canManageDiscontinued,
-                    onClick = { onEdit(item.id) },
-                    onIn = { vm.openSheet(item, TxType.IN) },
-                    onOut = { vm.openSheet(item, TxType.OUT) },
-                    onDispose = { vm.openSheet(item, TxType.DISPOSED) },
-                    onReactivate = { vm.setItemDiscontinued(item, false) },
-                )
+            else -> {
+                if (filter == StockFilter.LOW) {
+                    item {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val low = CsvHelper.lowStockItems(all)
+                                    when {
+                                        low.isEmpty() -> vm.notifyMessage("All active items are above reorder levels.")
+                                        departments.isEmpty() && low.all { it.supplyDepartmentName.isBlank() } ->
+                                            exportLowStock(null)
+                                        else -> showLowStockChooser = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Palette.Scrub),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_download_low_stock_csv"),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_import_export_outlined),
+                                    contentDescription = null,
+                                    tint = Palette.ScrubDeep,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Download low-stock CSV",
+                                    color = Palette.ScrubDeep,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+                items(visible, key = { it.id }) { item ->
+                    val canManageDiscontinued = isFirebaseAdmin && activeUser?.isAdminRole == true
+                    val activeBatchCount = batchesByItem[item.id]?.count { it.quantity > 0 } ?: 0
+                    ItemRow(
+                        item = item,
+                        activeBatchCount = activeBatchCount,
+                        canManageDiscontinued = canManageDiscontinued,
+                        onClick = { onEdit(item.id) },
+                        onIn = { vm.openSheet(item, TxType.IN) },
+                        onOut = { vm.openSheet(item, TxType.OUT) },
+                        onDispose = { vm.openSheet(item, TxType.DISPOSED) },
+                        onReactivate = { vm.setItemDiscontinued(item, false) },
+                    )
+                }
             }
         }
     }
@@ -327,6 +386,18 @@ fun HomeScreen(
             unreadCount = unreadCount,
             onMarkAllRead = vm::markAdminStockAlertsRead,
             onDismiss = { showAlertsSheet = false },
+        )
+    }
+
+    if (showLowStockChooser) {
+        LowStockExportChooserDialog(
+            items = all,
+            departments = departments,
+            onDismiss = { showLowStockChooser = false },
+            onSelect = { deptId ->
+                showLowStockChooser = false
+                exportLowStock(deptId)
+            },
         )
     }
 }

@@ -97,12 +97,31 @@
         "batchNumber": { "type": "string" },
         "mfgDate": { "type": "string" },
         "expiryDate": { "type": "string" },
+        "supplyDepartmentId": { "type": "string" },
+        "supplyDepartmentName": { "type": "string" },
         "discontinued": { "type": "boolean" },
         "clinicId": { "type": "string" },
         "memberUids": { "type": "array" },
         "lastUpdated": { "type": "string", "format": "date-time" }
       },
       "required": ["itemCode", "name", "category", "unitOfMeasure", "currentStock", "reorderLevel", "batchNumber", "expiryDate", "clinicId", "memberUids", "lastUpdated"]
+    },
+    "SupplyDepartment": {
+      "title": "SupplyDepartment",
+      "description": "Supplying store or department with optional responsible person, phone, and email for low-stock CSV reorder requests.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "normalizedKey": { "type": "string" },
+        "responsiblePerson": { "type": "string" },
+        "contactNumber": { "type": "string" },
+        "email": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "normalizedKey", "responsiblePerson", "contactNumber", "email", "clinicId", "memberUids", "createdAt", "updatedAt"]
     },
     "InventoryBatch": {
       "title": "InventoryBatch",
@@ -222,6 +241,10 @@
     "/clinics/{clinicId}/inventory_items/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Clinic-scoped inventory items."
+    },
+    "/clinics/{clinicId}/supply_departments/{deptId}": {
+      "schema": { "$ref": "#/entities/SupplyDepartment" },
+      "description": "Clinic-scoped supply stores and reorder contact persons."
     },
     "/clinics/{clinicId}/inventory_batches/{batchId}": {
       "schema": { "$ref": "#/entities/InventoryBatch" },

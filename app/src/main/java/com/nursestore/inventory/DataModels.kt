@@ -99,6 +99,22 @@ data class ClinicInvite(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+/** Firestore subcollection: clinics/{clinicId}/supply_departments. Supplying stores and reorder contacts. */
+@Keep
+@IgnoreExtraProperties
+data class SupplyDepartment(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val normalizedKey: String = "",
+    val responsiblePerson: String = "",
+    val contactNumber: String = "",
+    val email: String = "",
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 /** Firestore subcollection: clinics/{clinicId}/inventory_items. Document ID = sanitised itemCode. */
 @Keep
 @IgnoreExtraProperties
@@ -120,6 +136,8 @@ data class InventoryItem(
     val batchNumber: String = "",
     val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
     val expiryDate: String = "", // YYYY-MM-DD, blank when not applicable
+    val supplyDepartmentId: String = "",
+    val supplyDepartmentName: String = "",
     val discontinued: Boolean = false,
     val clinicId: String = "",
     val memberUids: List<String> = emptyList(),
@@ -241,6 +259,17 @@ fun InventoryItem.expiryState(today: LocalDate = LocalDate.now(), soonDays: Long
 /** Firestore document IDs matched against ^[a-zA-Z0-9_-]+$. */
 fun docIdFor(code: String): String =
     code.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "item" }.take(128)
+
+/** Normalizes store names so "Store 2", "store2", and " store 2 " resolve to the same store. */
+fun normalizeStoreKey(raw: String): String =
+    raw.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
+
+/** Deterministic Firestore document ID for a supply store/department. */
+fun supplyDepartmentDocId(name: String): String {
+    val normalized = normalizeStoreKey(name)
+    if (normalized.isNotEmpty()) return normalized.take(128)
+    return docIdFor(name)
+}
 
 /** Deterministic SHA-256 hex digest for 6-digit user PINs / Staff IDs. */
 fun hashPin(pin: String): String {
