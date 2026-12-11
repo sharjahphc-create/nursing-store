@@ -44,12 +44,13 @@ service cloud.firestore {
 
     function isValidClinic(data) {
       return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && isBoundedUidList(data.memberUids)
         && data.createdAt is timestamp && data.createdAt <= request.time
+        && (!('deleting' in data) || data.deleting is bool)
         && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -126,7 +127,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
           'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
-          'batchNumber', 'mfgDate', 'expiryDate', 'discontinued',
+          'batchNumber', 'mfgDate', 'expiryDate', 'discontinued', 'batchRevision', 'lastStockOperationId',
           'clinicId', 'memberUids', 'lastUpdated'
         ])
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
@@ -143,6 +144,8 @@ service cloud.firestore {
         && (!('mfgDate' in data) || (data.mfgDate is string && data.mfgDate.size() <= 20))
         && data.expiryDate is string && data.expiryDate.size() <= 20
         && (!('discontinued' in data) || data.discontinued is bool)
+        && (!('batchRevision' in data) || (data.batchRevision is int && data.batchRevision >= 0))
+        && (!('lastStockOperationId' in data) || (data.lastStockOperationId is string && data.lastStockOperationId.size() <= 128))
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
         && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
@@ -155,7 +158,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'itemId', 'itemCode', 'batchNumber', 'mfgDate', 'expiryDate', 'bestBeforeDate',
-          'quantity', 'dateReceived', 'clinicId', 'memberUids', 'createdAt', 'lastUpdated'
+          'quantity', 'dateReceived', 'lastOperationId', 'clinicId', 'memberUids', 'createdAt', 'lastUpdated'
         ])
         && isValidId(data.itemId)
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
@@ -165,10 +168,68 @@ service cloud.firestore {
         && data.bestBeforeDate is string && data.bestBeforeDate.size() <= 20
         && data.quantity is int && data.quantity >= 0 && data.quantity <= 10000000
         && data.dateReceived is string && data.dateReceived.size() <= 20
+        && (!('lastOperationId' in data) || (data.lastOperationId is string && data.lastOperationId.size() <= 128))
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
         && data.createdAt is timestamp && data.createdAt <= request.time
         && data.lastUpdated is timestamp && data.lastUpdated <= request.time;
+    }
+
+    function isValidInventoryAuditLog(data, clinicId) {
+      return data.keys().hasAll([
+          'operationId', 'operation', 'itemId', 'itemCode', 'itemName', 'batchIds',
+          'batchMovements', 'itemStockBefore', 'itemStockAfter', 'quantityChanged',
+          'oldValues', 'newValues', 'actorFirebaseUid', 'staffName', 'staffUserId',
+          'staffRole', 'reason', 'clinicId', 'memberUids', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'operationId', 'operation', 'itemId', 'itemCode', 'itemName', 'batchIds',
+          'batchMovements', 'itemStockBefore', 'itemStockAfter', 'quantityChanged',
+          'oldValues', 'newValues', 'actorFirebaseUid', 'staffName', 'staffUserId',
+          'staffRole', 'reason', 'clinicId', 'memberUids', 'timestamp'
+        ])
+        && isValidId(data.operationId)
+        && data.operation in ['ITEM_CREATED', 'OPENING_BALANCE', 'CSV_IMPORT', 'STOCK_IN', 'STOCK_OUT', 'DISPOSAL', 'ITEM_UPDATED']
+        && isValidId(data.itemId)
+        && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200
+        && data.batchIds is list && data.batchIds.size() <= 100
+        && data.batchMovements is list && data.batchMovements.size() <= 100
+        && data.itemStockBefore is int && data.itemStockBefore >= 0 && data.itemStockBefore <= 10000000
+        && data.itemStockAfter is int && data.itemStockAfter >= 0 && data.itemStockAfter <= 10000000
+        && data.quantityChanged is int
+        && data.oldValues is map && data.newValues is map
+        && data.actorFirebaseUid is string && data.actorFirebaseUid.size() >= 1 && data.actorFirebaseUid.size() <= 128
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
+        && data.staffUserId is string && data.staffUserId.size() <= 128
+        && data.staffRole is string && data.staffRole.size() <= 20
+        && (
+          data.staffUserId == '' ||
+          (
+            exists(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)) &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.active == true &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.name == data.staffName &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.role == data.staffRole
+          )
+        )
+        && data.reason is string && data.reason.size() <= 500
+        && data.clinicId == clinicId
+        && isBoundedUidList(data.memberUids)
+        && data.timestamp is timestamp && data.timestamp <= request.time
+        && (
+          data.operation == 'ITEM_UPDATED' ||
+          (
+            existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) &&
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.lastStockOperationId == data.operationId &&
+            getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.currentStock == data.itemStockAfter &&
+            (
+              (!exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) && data.itemStockBefore == 0) ||
+              (exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)) &&
+                get(/databases/$(database)/documents/clinics/$(clinicId)/inventory_items/$(data.itemId)).data.currentStock == data.itemStockBefore)
+            )
+          )
+        );
     }
 
     function isValidStockTransaction(data, clinicId) {
@@ -180,7 +241,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'itemId', 'itemCode', 'itemName', 'type', 'quantity',
           'staffName', 'staffUserId', 'staffRole', 'wardOrSupplier',
-          'clinicId', 'memberUids', 'timestamp', 'notes'
+          'auditOperationId', 'clinicId', 'memberUids', 'timestamp', 'notes'
         ])
         && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
         && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 128
@@ -191,6 +252,7 @@ service cloud.firestore {
         && data.staffUserId is string && data.staffUserId.size() <= 128
         && data.staffRole in ['ADMIN', 'STAFF', '']
         && data.wardOrSupplier is string && data.wardOrSupplier.size() <= 120
+        && (!('auditOperationId' in data) || (data.auditOperationId is string && data.auditOperationId.size() <= 128))
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
         && data.timestamp is timestamp && data.timestamp <= request.time
@@ -322,7 +384,7 @@ service cloud.firestore {
                 exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(incoming().ownerUid))
               )
             ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'updatedAt', 'deleting'])
           ) ||
           (
             incoming().ownerUid == existing().ownerUid &&
@@ -333,7 +395,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
           )
         );
-      allow delete: if isSignedIn() && isValidId(clinicId) && (isClinicAdmin(clinicId) || existing().ownerUid == request.auth.uid);
+      allow delete: if isSignedIn() && isValidId(clinicId) && isClinicAdmin(clinicId) && existing().deleting == true;
 
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isClinicAdmin(clinicId));
@@ -428,7 +490,16 @@ service cloud.firestore {
           && isValidId(itemId)
           && isClinicMember(clinicId)
           && isValidInventoryItem(incoming(), clinicId)
-          && request.auth.uid in incoming().memberUids;
+          && request.auth.uid in incoming().memberUids
+          && incoming().lastStockOperationId is string
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operationId == incoming().lastStockOperationId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operation in ['ITEM_CREATED', 'OPENING_BALANCE', 'CSV_IMPORT']
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemStockBefore == 0
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemStockAfter == incoming().currentStock
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemId == itemId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.actorFirebaseUid == request.auth.uid;
         allow update: if isSignedIn()
           && isClinicMember(clinicId)
           && isValidId(itemId)
@@ -436,24 +507,41 @@ service cloud.firestore {
           && request.auth.uid in incoming().memberUids
           && incoming().clinicId == existing().clinicId
           && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['currentStock', 'batchRevision']) ||
+            (
+              incoming().lastStockOperationId is string
+              && incoming().lastStockOperationId != existing().get('lastStockOperationId', '')
+              && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+              && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId))
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operationId == incoming().lastStockOperationId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.operation in ['STOCK_IN', 'STOCK_OUT', 'DISPOSAL']
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemStockBefore == existing().currentStock
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemStockAfter == incoming().currentStock
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.itemId == itemId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastStockOperationId)).data.actorFirebaseUid == request.auth.uid
+            )
+          )
+          && (
             (
               incoming().itemCode == existing().itemCode &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'barcode', 'name', 'brand', 'description', 'packageSize',
-                'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
-                'batchNumber', 'mfgDate', 'expiryDate', 'memberUids', 'lastUpdated'
+                'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
+                'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
+                'expiryDate', 'memberUids', 'lastUpdated'
               ])
             ) ||
             (
               isClinicAdmin(clinicId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'itemCode', 'barcode', 'name', 'brand', 'description', 'packageSize',
-                'category', 'unitOfMeasure', 'currentStock', 'reorderLevel',
-                'batchNumber', 'mfgDate', 'expiryDate', 'discontinued', 'memberUids', 'lastUpdated'
+                'category', 'unitOfMeasure', 'currentStock', 'batchRevision',
+                'lastStockOperationId', 'reorderLevel', 'batchNumber', 'mfgDate',
+                'expiryDate', 'discontinued', 'memberUids', 'lastUpdated'
               ])
             )
           );
-        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId);
+        allow delete: if isSignedIn() && isValidId(itemId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
 
       match /inventory_batches/{batchId} {
@@ -463,7 +551,14 @@ service cloud.firestore {
           && isValidId(batchId)
           && isClinicMember(clinicId)
           && isValidInventoryBatch(incoming(), clinicId)
-          && request.auth.uid in incoming().memberUids;
+          && request.auth.uid in incoming().memberUids
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operationId == incoming().lastOperationId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operation in ['ITEM_CREATED', 'OPENING_BALANCE', 'CSV_IMPORT', 'STOCK_IN', 'STOCK_OUT', 'DISPOSAL']
+          && batchId in getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.batchIds
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid;
         allow update: if isSignedIn()
           && isValidId(batchId)
           && isClinicMember(clinicId)
@@ -474,9 +569,34 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'itemCode', 'batchNumber', 'mfgDate', 'expiryDate', 'bestBeforeDate',
-            'quantity', 'dateReceived', 'memberUids', 'lastUpdated'
-          ]);
-        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId);
+            'quantity', 'dateReceived', 'lastOperationId', 'memberUids', 'lastUpdated'
+          ]) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']) ||
+            (incoming().lastOperationId is string && incoming().lastOperationId != existing().get('lastOperationId', '') &&
+             !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)) &&
+             existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)) &&
+             getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operationId == incoming().lastOperationId &&
+             getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operation in ['STOCK_IN', 'STOCK_OUT', 'DISPOSAL'] &&
+             batchId in getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.batchIds &&
+             getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId &&
+             getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid)
+          );
+        // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
+        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
+      }
+
+      match /inventory_audit_logs/{auditId} {
+        allow get: if isSignedIn() && isValidId(auditId) && isClinicMember(clinicId);
+        allow list: if isSignedIn() && isClinicMember(clinicId);
+        allow create: if isSignedIn()
+          && isValidId(auditId)
+          && isClinicMember(clinicId)
+          && isValidInventoryAuditLog(incoming(), clinicId)
+          && incoming().actorFirebaseUid == request.auth.uid
+          && request.auth.uid in incoming().memberUids;
+        // Audit history is append-only. Corrections must be new events.
+        allow update: if false;
+        allow delete: if isSignedIn() && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
 
       match /stock_transactions/{txId} {
@@ -486,13 +606,32 @@ service cloud.firestore {
           && isValidId(txId)
           && isClinicMember(clinicId)
           && isValidStockTransaction(incoming(), clinicId)
-          && request.auth.uid in incoming().memberUids;
+          && request.auth.uid in incoming().memberUids
+          && incoming().auditOperationId is string
+          && isValidId(incoming().auditOperationId)
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId))
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operationId == incoming().auditOperationId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.itemId == incoming().itemId
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.actorFirebaseUid == request.auth.uid
+          && (
+            (incoming().type == 'IN' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation in ['STOCK_IN', 'OPENING_BALANCE', 'CSV_IMPORT'] &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == incoming().quantity) ||
+            (incoming().type == 'OUT' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation == 'STOCK_OUT' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == -incoming().quantity) ||
+            (incoming().type == 'DISPOSED' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.operation == 'DISPOSAL' &&
+              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().auditOperationId)).data.quantityChanged == -incoming().quantity)
+          );
         allow update: if isSignedIn()
           && isClinicAdmin(clinicId)
           && isValidId(txId)
           && isValidStockTransaction(incoming(), clinicId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
-        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId);
+        // Stock movement deletion is allowed only while the clinic is explicitly being destroyed.
+        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId) && get(/databases/$(database)/documents/clinics/$(clinicId)).data.deleting == true;
       }
     }
   }

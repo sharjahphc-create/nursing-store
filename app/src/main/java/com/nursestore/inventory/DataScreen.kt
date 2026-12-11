@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
     val preview by vm.importPreview.collectAsStateWithLifecycle()
     val busy by vm.importBusy.collectAsStateWithLifecycle()
+    val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -64,14 +65,67 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                 export(ExportKind.INVENTORY, CsvHelper.inventoryFileName())
             }
             HorizontalDivider(color = Palette.Rule)
-            ExportRow("Movement log", "All stock in and out, with nurse and ward.", "Export") {
+            ExportRow("Movement log", "Stock IN, OUT and disposal entries.", "Export") {
                 export(ExportKind.TRANSACTIONS, CsvHelper.transactionsFileName())
+            }
+            HorizontalDivider(color = Palette.Rule)
+            ExportRow("Detailed audit trail", "Before/after balances, staff identity and batch changes.", "Export") {
+                export(ExportKind.AUDIT, CsvHelper.auditFileName())
+            }
+        }
+
+        Panel("Audit trail · ${auditLogs.size}") {
+            if (auditLogs.isEmpty()) {
+                Text("No audit events recorded yet.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            } else {
+                auditLogs.take(50).forEachIndexed { index, audit ->
+                    if (index > 0) HorizontalDivider(color = Palette.Rule)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(audit.operation.replace('_', ' '), style = MaterialTheme.typography.labelLarge,
+                                color = if (audit.operation == "DISPOSAL") Palette.Warn else Palette.ScrubDeep,
+                                modifier = Modifier.weight(1f))
+                            Text("${audit.itemStockBefore} → ${audit.itemStockAfter}",
+                                style = MaterialTheme.typography.labelLarge, color = Palette.Ink)
+                        }
+                        Text(audit.itemName.ifBlank { audit.itemCode }, style = MaterialTheme.typography.bodyMedium, color = Palette.Ink)
+                        Text("${audit.itemCode} · ${audit.staffName} · ${audit.actorFirebaseUid}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                        Text(audit.timestamp?.toDate()?.toString()?.take(16) ?: "Timestamp pending",
+                            style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                        if (audit.reason.isNotBlank()) {
+                            Text(audit.reason, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 2)
+                        }
+                        audit.batchMovements.take(4).forEach { movement ->
+                            val batchLabel = movement["batchNumber"]?.toString().orEmpty()
+                                .ifBlank { movement["batchId"]?.toString().orEmpty() }
+                            val before = movement["quantityBefore"]?.toString().orEmpty()
+                            val after = movement["quantityAfter"]?.toString().orEmpty()
+                            val expiryBefore = movement["expiryDateBefore"]?.toString().orEmpty()
+                            val expiryAfter = movement["expiryDateAfter"]?.toString().orEmpty()
+                            Text("Batch $batchLabel · $before → $after",
+                                style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                            if (expiryBefore != expiryAfter && (expiryBefore.isNotBlank() || expiryAfter.isNotBlank())) {
+                                Text("Expiry $expiryBefore → $expiryAfter",
+                                    style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                            }
+                        }
+                        if (audit.batchMovements.size > 4) {
+                            Text("and ${audit.batchMovements.size - 4} more batch changes",
+                                style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                        }
+                    }
+                }
+                if (auditLogs.size > 50) {
+                    Text("Showing the latest 50 here. The audit CSV exports up to the latest 1,000 events.",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                }
             }
         }
 
         Panel("Import") {
             Text(
-                "Choose a CSV with Central Store itemCode and optional product barcode or discontinued status. Blank currentStock cells default to 0, and Excel expiry dates (e.g. 20-12-2028, 2028-20-12, Dec 2028) are automatically arranged to YYYY-MM-DD.",
+                "Choose a CSV with Central Store itemCode and optional product barcode or discontinued status. Blank currentStock cells default to 0, and Excel expiry dates are normalized to YYYY-MM-DD. Import adds new item codes only; it will not overwrite existing stock or batches.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))

@@ -115,6 +115,7 @@ data class InventoryItem(
     val currentStock: Int = 0,
     /** Incremented atomically with every stock/batch movement to detect stale batch snapshots. */
     val batchRevision: Long = 0L,
+    val lastStockOperationId: String = "",
     val reorderLevel: Int = 0,
     val batchNumber: String = "",
     val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
@@ -140,6 +141,7 @@ data class InventoryBatch(
     val dateReceived: String = "",
     val clinicId: String = "",
     val memberUids: List<String> = emptyList(),
+    val lastOperationId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val lastUpdated: Timestamp? = null,
 ) {
@@ -157,6 +159,7 @@ data class StockTransaction(
     val itemCode: String = "",
     val itemName: String = "",
     val type: String = TxType.OUT,
+    val auditOperationId: String = "",
     val quantity: Int = 0,
     val staffName: String = "",
     val staffUserId: String = "",
@@ -166,6 +169,33 @@ data class StockTransaction(
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val timestamp: Timestamp? = null,
     val notes: String = "",
+)
+
+/** Firestore subcollection: clinics/{clinicId}/inventory_audit_logs. Append-only detail for inventory and batch changes. */
+@Keep
+@IgnoreExtraProperties
+data class InventoryAuditLog(
+    @DocumentId val id: String = "",
+    val operationId: String = "",
+    val operation: String = "",
+    val itemId: String = "",
+    val itemCode: String = "",
+    val itemName: String = "",
+    val batchIds: List<String> = emptyList(),
+    val batchMovements: List<Map<String, Any>> = emptyList(),
+    val itemStockBefore: Int = 0,
+    val itemStockAfter: Int = 0,
+    val quantityChanged: Int = 0,
+    val oldValues: Map<String, Any> = emptyMap(),
+    val newValues: Map<String, Any> = emptyMap(),
+    val actorFirebaseUid: String = "",
+    val staffName: String = "",
+    val staffUserId: String = "",
+    val staffRole: String = "",
+    val reason: String = "",
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val timestamp: Timestamp? = null,
 )
 
 /** Firestore subcollection: clinics/{clinicId}/store_users. Assigned Admin and Staff users identified by personal PIN. */

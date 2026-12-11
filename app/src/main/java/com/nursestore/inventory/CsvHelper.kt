@@ -48,6 +48,7 @@ object CsvHelper {
     fun inventoryFileName() = "nursing_inventory_${stamp()}.csv"
     fun transactionsFileName() = "nursing_transactions_${stamp()}.csv"
     const val TEMPLATE_FILE_NAME = "nursing_inventory_template.csv"
+    fun auditFileName() = "nursing_inventory_audit_${stamp()}.csv"
 
     // ---- Writing -------------------------------------------------------------
 
@@ -80,6 +81,35 @@ object CsvHelper {
                         it.wardOrSupplier, it.notes,
                     )
                 ).append("\r\n")
+            }
+        }
+    }
+
+    fun auditCsv(list: List<InventoryAuditLog>): String {
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        return buildString {
+            append(BOM).append("timestamp,operation,itemCode,itemName,stockBefore,stockAfter,quantityChanged,actorFirebaseUid,staffName,staffUserId,reason,batchMovements\r\n")
+            list.sortedByDescending { it.timestamp?.toDate()?.time ?: 0L }.forEach { audit ->
+                val ts = audit.timestamp?.toDate()?.toInstant()?.atZone(ZoneId.systemDefault())?.format(fmt) ?: ""
+                val batches = audit.batchMovements.joinToString("; ") { movement ->
+                    val name = movement["batchNumberAfter"]?.toString().orEmpty()
+                        .ifBlank { movement["batchNumber"]?.toString().orEmpty() }
+                        .ifBlank { movement["batchId"]?.toString().orEmpty() }
+                    val before = movement["quantityBefore"]?.toString().orEmpty()
+                    val after = movement["quantityAfter"]?.toString().orEmpty()
+                    val expiryBefore = movement["expiryDateBefore"]?.toString().orEmpty()
+                    val expiryAfter = movement["expiryDateAfter"]?.toString().orEmpty()
+                    val expiry = if (expiryBefore != expiryAfter && (expiryBefore.isNotBlank() || expiryAfter.isNotBlank())) {
+                        " expiry $expiryBefore->$expiryAfter"
+                    } else ""
+                    "$name ($before -> $after)$expiry"
+                }
+                append(line(
+                    ts, audit.operation, audit.itemCode, audit.itemName,
+                    audit.itemStockBefore, audit.itemStockAfter, audit.quantityChanged,
+                    audit.actorFirebaseUid, audit.staffName, audit.staffUserId,
+                    audit.reason, batches,
+                )).append("\r\n")
             }
         }
     }
