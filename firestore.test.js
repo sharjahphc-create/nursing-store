@@ -188,7 +188,6 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     dbB.collection("clinics").doc(CLINIC_A).collection("store_users").doc("rogue").set({
       name: "Rogue",
       role: "ADMIN",
-      pinHash: PIN_HASH_2,
       active: true,
       clinicId: CLINIC_A,
       memberUids: [ADMIN_B],
@@ -227,7 +226,6 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
   createBatch.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc"), {
     name: "Nurse Sara",
     role: "STAFF",
-    pinHash: PIN_HASH_2,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -469,7 +467,6 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
       name: "Nurse Sara",
       role: "STAFF",
-      pinHash: PIN_HASH_2,
       active: true,
       clinicId: CLINIC_A,
       memberUids: [ADMIN_A, NURSE_A],
