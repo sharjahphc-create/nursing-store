@@ -21,6 +21,16 @@ const INVITE_CODE = "SARA4821";
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
+async function seedStaffSession(db, uid, clinicId, staffUserId, staffRole = "STAFF") {
+  await db.collection("staff_sessions").doc(uid).collection("clinics").doc(clinicId).set({
+    uid,
+    clinicId,
+    staffUserId,
+    staffRole,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  });
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -477,6 +487,8 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
       createdAt: now,
       updatedAt: now,
     });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
+    await seedStaffSession(db, ADMIN_A, CLINIC_A, "nurse_sara_doc");
     await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001").set({
       itemCode: "EXP-001",
       name: "Expired Sterile Gauze",
@@ -750,6 +762,13 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
       uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
+      name: "Nurse", role: "STAFF", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
+      inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
   });
 
   const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
@@ -802,7 +821,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 200, quantityAfter: 180, quantityChanged: -20 }],
     itemStockBefore: 200, itemStockAfter: 180, quantityChanged: -20,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Ward issue",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Ward issue",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: outTime,
   });
   await assertSucceeds(outBatch.commit());
@@ -975,6 +994,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
       inviteCode: "FLR567", inviteStatus: "PENDING", acceptedByUid: "",
       createdAt: now, updatedAt: now,
     });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_a_doc");
     await clinic.collection("inventory_items").doc("ITEM-1").set({
       itemCode: "ITEM-1", name: "Gloves M", category: "PPE",
       unitOfMeasure: "Boxes", currentStock: 50, batchRevision: 0,
@@ -1016,6 +1036,11 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
   await assertFails(clinicRefA.collection("store_user_credentials").get());
   await assertFails(adminClinicRef.collection("store_user_credentials").doc("nurse_a_doc").get());
   await assertFails(adminClinicRef.collection("store_user_credentials").get());
+  await assertFails(dbNurseA.collection("staff_sessions").doc(NURSE_A).collection("clinics").doc(CLINIC_A).get());
+  await assertFails(dbAdmin.collection("staff_sessions").doc(ADMIN_A).collection("clinics").doc(CLINIC_A).set({
+    uid: ADMIN_A, clinicId: CLINIC_A, staffUserId: "admin_doc", staffRole: "ADMIN",
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  }));
   await assertFails(adminClinicRef.collection("store_user_credentials").doc("rogue").set({
     algorithm: "scrypt", salt: "not-for-client", hash: "not-for-client",
   }));
