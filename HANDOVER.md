@@ -1,7 +1,7 @@
 # HANDOVER.md — Nursing Store
 
 ## 1. App
-Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV workflows, and Firestore sync.
+Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV, and Firestore sync.
 
 ## 2. Verified on Main
 - Membership documents are the sole clinic access authority; per-user pointers support clinic discovery.
