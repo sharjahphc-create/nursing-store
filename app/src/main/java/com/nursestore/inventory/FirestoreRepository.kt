@@ -952,7 +952,7 @@ class FirestoreRepository(
                 if (t.get(ref).exists()) {
                     throw InventoryException("An item with code ${item.itemCode} already exists in this clinic.")
                 }
-                t.set(ref, normalizedItem.toMap(clinicId, members))
+                t.set(ref, normalizedItem.copy(lastStockOperationId = openingTxRef.id).toMap(clinicId, members))
                 if (shouldCreateInitialBatch) {
                     val initialBatch = InventoryBatch(
                         id = batchRef.id,
@@ -965,7 +965,7 @@ class FirestoreRepository(
                         quantity = normalizedItem.currentStock.coerceAtLeast(0),
                         dateReceived = dateReceived.trim().ifBlank { LocalDate.now().toString() },
                     )
-                    t.set(batchRef, initialBatch.toCreateMap(clinicId, members))
+                    t.set(batchRef, initialBatch.toCreateMap(clinicId, members, openingTxRef.id))
                 }
                 val initialQty = normalizedItem.currentStock.coerceAtLeast(0)
                 if (initialQty > 0) {
@@ -1121,7 +1121,7 @@ class FirestoreRepository(
                     if (t.get(itemRef).exists()) {
                         throw InventoryException("Import stopped: item code ${item.itemCode} already exists. Existing stock was not changed. Import new items separately and use Stock IN or an approved adjustment for existing items.")
                     }
-                    t.set(itemRef, item.toMap(clinicId, members))
+                    t.set(itemRef, item.copy(lastStockOperationId = txRef.id).toMap(clinicId, members))
                     if (shouldCreateBatch) {
                         val batch = InventoryBatch(
                             id = batchRef.id, itemId = itemId, itemCode = item.itemCode,
@@ -1129,7 +1129,7 @@ class FirestoreRepository(
                             expiryDate = item.expiryDate, quantity = item.currentStock.coerceAtLeast(0),
                             dateReceived = LocalDate.now().toString(),
                         )
-                        t.set(batchRef, batch.toCreateMap(clinicId, members))
+                        t.set(batchRef, batch.toCreateMap(clinicId, members, txRef.id))
                     }
                     val initialQty = item.currentStock.coerceAtLeast(0)
                     if (initialQty > 0) {
@@ -1285,7 +1285,7 @@ class FirestoreRepository(
                     quantity = currentStock,
                     dateReceived = cleanReceived,
                 )
-                t.set(legacyCarryoverRef, legacyBatch.toCreateMap(clinicId, members))
+                t.set(legacyCarryoverRef, legacyBatch.toCreateMap(clinicId, members, logRef.id))
                 workingBatches += legacyBatch
                 batchMovements += mapOf("batchId" to legacyBatch.id, "batchNumber" to legacyBatch.batchNumber, "quantityBefore" to 0, "quantityAfter" to currentStock, "quantityChanged" to currentStock, "changeType" to "LEGACY_CARRYOVER")
             } else {
@@ -1312,6 +1312,7 @@ class FirestoreRepository(
                         "expiryDate" to cleanExp.ifBlank { matchingExisting.expiryDate },
                         "bestBeforeDate" to cleanBb.ifBlank { matchingExisting.bestBeforeDate },
                         "quantity" to updatedQty,
+                        "lastOperationId" to logRef.id,
                         "dateReceived" to cleanReceived,
                         "memberUids" to members,
                         "lastUpdated" to FieldValue.serverTimestamp(),
@@ -1338,7 +1339,7 @@ class FirestoreRepository(
                     quantity = quantity.coerceIn(0, 10_000_000),
                     dateReceived = cleanReceived,
                 )
-                t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
+                t.set(newBatchDocRef, created.toCreateMap(clinicId, members, logRef.id))
                 workingBatches += created
                 batchMovements += mapOf("batchId" to created.id, "batchNumber" to cleanBatchNo, "quantityBefore" to 0, "quantityAfter" to created.quantity, "quantityChanged" to created.quantity, "changeType" to "BATCH_CREATED_IN")
             }
@@ -1349,6 +1350,7 @@ class FirestoreRepository(
             val itemUpdates = mutableMapOf<String, Any>(
                 "currentStock" to totalStock,
                 "batchRevision" to (currentBatchRevision + 1L),
+                "lastStockOperationId" to logRef.id,
                 "memberUids" to members,
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
@@ -1511,6 +1513,7 @@ class FirestoreRepository(
             val changes = mutableMapOf<String, Any>(
                 "currentStock" to updatedStock,
                 "batchRevision" to (currentBatchRevision + 1L),
+                "lastStockOperationId" to logRef.id,
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
             var auditBatchNote = ""
@@ -1527,7 +1530,7 @@ class FirestoreRepository(
                         quantity = current,
                         dateReceived = todayStr,
                     )
-                    t.set(legacyCarryoverRef, legacy.toCreateMap(clinicId, members))
+                    t.set(legacyCarryoverRef, legacy.toCreateMap(clinicId, members, logRef.id))
                     liveBatches += legacy
                 }
 
@@ -1551,6 +1554,7 @@ class FirestoreRepository(
                             batchesRef(clinicId).document(batch.id),
                             mapOf(
                                 "quantity" to newBatchQty,
+                                "lastOperationId" to logRef.id,
                                 "memberUids" to members,
                                 "lastUpdated" to FieldValue.serverTimestamp(),
                             ),
@@ -1582,6 +1586,7 @@ class FirestoreRepository(
                             batchesRef(clinicId).document(matchingBatch.id),
                             mapOf(
                                 "quantity" to newBatchQty,
+                                "lastOperationId" to logRef.id,
                                 "dateReceived" to todayStr,
                                 "memberUids" to members,
                                 "lastUpdated" to FieldValue.serverTimestamp(),
@@ -1601,7 +1606,7 @@ class FirestoreRepository(
                             quantity = quantity,
                             dateReceived = todayStr,
                         )
-                        t.set(newBatchDocRef, created.toCreateMap(clinicId, members))
+                        t.set(newBatchDocRef, created.toCreateMap(clinicId, members, logRef.id))
                         liveBatches += created
                         batchMovements += mapOf("batchId" to created.id, "batchNumber" to created.batchNumber, "quantityBefore" to 0, "quantityAfter" to created.quantity, "quantityChanged" to created.quantity, "changeType" to "BATCH_CREATED_IN")
                     }
@@ -1755,6 +1760,7 @@ class FirestoreRepository(
         "unitOfMeasure" to unitOfMeasure.trim().ifBlank { "Pieces" }.take(40),
         "currentStock" to currentStock.coerceIn(0, 10_000_000),
         "batchRevision" to 0L,
+        "lastStockOperationId" to lastStockOperationId,
         "reorderLevel" to reorderLevel.coerceIn(0, 10_000_000),
         "batchNumber" to batchNumber.trim().take(80),
         "mfgDate" to mfgDate.trim().take(20),
@@ -1765,7 +1771,7 @@ class FirestoreRepository(
         "lastUpdated" to FieldValue.serverTimestamp(),
     )
 
-    private fun InventoryBatch.toCreateMap(clinicId: String, memberUids: List<String>): Map<String, Any> = mapOf(
+    private fun InventoryBatch.toCreateMap(clinicId: String, memberUids: List<String>, operationId: String = ""): Map<String, Any> = mapOf(
         "itemId" to itemId.trim().take(128),
         "itemCode" to itemCode.trim().ifBlank { "ITEM" }.take(128),
         "batchNumber" to batchNumber.trim().take(80),
@@ -1776,6 +1782,7 @@ class FirestoreRepository(
         "dateReceived" to dateReceived.trim().take(20),
         "clinicId" to clinicId,
         "memberUids" to memberUids.distinct().take(50),
+        "lastOperationId" to operationId,
         "createdAt" to FieldValue.serverTimestamp(),
         "lastUpdated" to FieldValue.serverTimestamp(),
     )
