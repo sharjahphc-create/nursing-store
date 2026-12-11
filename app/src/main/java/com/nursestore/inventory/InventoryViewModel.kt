@@ -525,6 +525,10 @@ class InventoryViewModel(
     // ---- Clinic Selection & Lifecycle ------------------------------------------
 
     fun selectClinic(clinicId: String) {
+        val previousClinicId = _selectedClinicId.value
+        if (!previousClinicId.isNullOrBlank()) {
+            viewModelScope.launch { repo.revokeStaffSession(previousClinicId) }
+        }
         autoPickedClinic = true
         sheet.value = null
         unknownCode.value = null
@@ -536,6 +540,10 @@ class InventoryViewModel(
     }
 
     fun clearSelectedClinic() {
+        val previousClinicId = _selectedClinicId.value
+        if (!previousClinicId.isNullOrBlank()) {
+            viewModelScope.launch { repo.revokeStaffSession(previousClinicId) }
+        }
         autoPickedClinic = true
         sheet.value = null
         unknownCode.value = null
