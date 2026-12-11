@@ -58,6 +58,7 @@ fun PinLockScreen(
 ) {
     val users by vm.storeUsers.collectAsStateWithLifecycle()
     val usersLoaded by vm.usersLoaded.collectAsStateWithLifecycle()
+    val sessionInitializationComplete by vm.sessionInitializationComplete.collectAsStateWithLifecycle()
     val syncError by vm.syncError.collectAsStateWithLifecycle()
 
     Column(
@@ -175,11 +176,28 @@ fun PinLockScreen(
             }
 
             else -> {
-                PinPadCard(
-                    clinicName = clinic.name,
-                    activeUserCount = users.count { it.active },
-                    onSubmitPin = { pin, onResult -> vm.unlockWithPin(pin, onResult) },
-                )
+                if (sessionInitializationComplete) {
+                    PinPadCard(
+                        clinicName = clinic.name,
+                        activeUserCount = users.count { it.active },
+                        onSubmitPin = { pin, onResult -> vm.unlockWithPin(pin, onResult) },
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Palette.Surface,
+                        border = BorderStroke(1.dp, Palette.Rule),
+                    ) {
+                        Column(
+                            Modifier.padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Securing previous session...", style = MaterialTheme.typography.titleMedium)
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Palette.Scrub, trackColor = Palette.Rule)
+                        }
+                    }
+                }
             }
         }
     }
