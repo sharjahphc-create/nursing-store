@@ -411,6 +411,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     memberUids: [ADMIN_A, NURSE_A], timestamp: txTime,
   });
   disposeBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_dispose_1"), {
+    auditOperationId: "tx_dispose_1",
     itemId: "EXP-001",
     itemCode: "EXP-001",
     itemName: "Expired Sterile Gauze",
@@ -447,6 +448,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     memberUids: [ADMIN_A, NURSE_A], timestamp: restockTime,
   });
   restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_restock_1"), {
+    auditOperationId: "tx_restock_1",
     itemId: "EXP-001",
     itemCode: "EXP-001",
     itemName: "Expired Sterile Gauze",
