@@ -329,6 +329,7 @@ class FirestoreRepository(
         batch.commit().await()
         try {
             setStaffPinCredential(clinicId, userRef.id, cleanPin)
+            verifyStaffPin(clinicId, cleanPin).getOrThrow()
         } catch (error: Exception) {
             throw InventoryException(
                 "Clinic was created, but secure Admin PIN setup did not finish. Reopen the clinic and set the Admin PIN again. ${error.message.orEmpty()}"
