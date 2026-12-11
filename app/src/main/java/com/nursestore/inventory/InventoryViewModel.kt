@@ -529,10 +529,16 @@ class InventoryViewModel(
 
     // ---- Clinic Selection & Lifecycle ------------------------------------------
 
-    fun selectClinic(clinicId: String) {
+    fun selectClinic(clinicId: String, preserveNewSession: Boolean = false) {
         val previousClinicId = _selectedClinicId.value
-        if (!previousClinicId.isNullOrBlank()) {
-            viewModelScope.launch { repo.revokeStaffSession(previousClinicId) }
+        val sessionsToRevoke = buildSet {
+            previousClinicId?.takeIf { it.isNotBlank() }?.let(::add)
+            if (!preserveNewSession) add(clinicId)
+        }
+        _sessionInitializationComplete.value = false
+        viewModelScope.launch {
+            sessionsToRevoke.forEach { repo.revokeStaffSession(it) }
+            _sessionInitializationComplete.value = true
         }
         autoPickedClinic = true
         sheet.value = null
@@ -566,7 +572,7 @@ class InventoryViewModel(
         viewModelScope.launch {
             repo.createClinic(clinicName, adminName, adminPin)
                 .onSuccess { (clinic, adminUser) ->
-                    selectClinic(clinic.id)
+                    selectClinic(clinic.id, preserveNewSession = true)
                     _activeStoreUser.value = adminUser
                     prefs.edit().putString("staff", adminUser.name).apply()
                     eventChannel.send("${clinic.name} created. Join code: ${clinic.joinCode}")
@@ -650,7 +656,11 @@ class InventoryViewModel(
     fun lockSession() {
         val clinicId = _selectedClinicId.value
         if (!clinicId.isNullOrBlank()) {
-            viewModelScope.launch { repo.revokeStaffSession(clinicId) }
+            _sessionInitializationComplete.value = false
+            viewModelScope.launch {
+                repo.revokeStaffSession(clinicId)
+                _sessionInitializationComplete.value = true
+            }
         }
         sheet.value = null
         unknownCode.value = null
