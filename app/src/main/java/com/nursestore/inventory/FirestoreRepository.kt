@@ -357,10 +357,15 @@ class FirestoreRepository(
         val targetSet = memberUids.toSet()
 
         runCatching {
-            val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
-            val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+            clinicDoc(clinicId).update(
+                mapOf("deleting" to true, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            try {
+                val userDocs = usersRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val itemDocs = itemsRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val batchDocs = batchesRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val txDocs = txRef(clinicId).whereArrayContains("memberUids", uid).get().await().documents
+                val auditDocs = auditRef(clinicId).get().await().documents
 
             val staleRefs = buildList {
                 (userDocs + itemDocs + batchDocs + txDocs).forEach { doc ->
@@ -422,6 +427,7 @@ class FirestoreRepository(
                 addAll(itemDocs.map { it.reference })
                 addAll(batchDocs.map { it.reference })
                 addAll(txDocs.map { it.reference })
+                addAll(auditDocs.map { it.reference })
                 addAll(inviteRefs)
                 addAll(userDocs.map { it.reference })
                 codeRef?.let(::add)
@@ -469,6 +475,14 @@ class FirestoreRepository(
             finalBatch.delete(clinicDoc(clinicId))
             finalBatch.commit().await()
             Unit
+            } catch (e: Exception) {
+                runCatching {
+                    clinicDoc(clinicId).update(
+                        mapOf("deleting" to false, "updatedAt" to FieldValue.serverTimestamp())
+                    ).await()
+                }
+                throw e
+            }
         }
 
     private suspend fun generateUniqueJoinCode(): String {
