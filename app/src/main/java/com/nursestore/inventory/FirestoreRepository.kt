@@ -959,7 +959,11 @@ class FirestoreRepository(
             val itemId = docIdFor(item.itemCode)
             val ref = itemsRef(clinicId).document(itemId)
             val effectiveExpiry = item.expiryDate.ifBlank { bestBeforeDate }.trim().take(20)
-            val normalizedItem = item.copy(expiryDate = effectiveExpiry)
+            val normalizedItem = item.copy(
+                itemCode = item.itemCode.trim().ifBlank { "ITEM" }.take(128),
+                name = item.name.trim().ifBlank { "Unnamed item" }.take(200),
+                expiryDate = effectiveExpiry,
+            )
             val shouldCreateInitialBatch = normalizedItem.currentStock > 0 ||
                 normalizedItem.batchNumber.isNotBlank() ||
                 normalizedItem.expiryDate.isNotBlank() ||
@@ -983,12 +987,12 @@ class FirestoreRepository(
                         mfgDate = normalizedItem.mfgDate.trim(),
                         expiryDate = normalizedItem.expiryDate.trim(),
                         bestBeforeDate = bestBeforeDate.trim(),
-                        quantity = normalizedItem.currentStock.coerceAtLeast(0),
+                        quantity = normalizedItem.currentStock.coerceIn(0, 10_000_000),
                         dateReceived = dateReceived.trim().ifBlank { LocalDate.now().toString() },
                     )
                     t.set(batchRef, initialBatch.toCreateMap(clinicId, members, openingTxRef.id))
                 }
-                val initialQty = normalizedItem.currentStock.coerceAtLeast(0)
+                val initialQty = normalizedItem.currentStock.coerceIn(0, 10_000_000)
                 if (initialQty > 0) {
                     t.set(openingTxRef, mapOf(
                         "itemId" to itemId, "itemCode" to normalizedItem.itemCode.take(128),
@@ -1198,12 +1202,12 @@ class FirestoreRepository(
                         val batch = InventoryBatch(
                             id = batchRef.id, itemId = itemId, itemCode = item.itemCode,
                             batchNumber = item.batchNumber, mfgDate = item.mfgDate,
-                            expiryDate = item.expiryDate, quantity = item.currentStock.coerceAtLeast(0),
+                            expiryDate = item.expiryDate, quantity = item.currentStock.coerceIn(0, 10_000_000),
                             dateReceived = LocalDate.now().toString(),
                         )
                         t.set(batchRef, batch.toCreateMap(clinicId, members, txRef.id))
                     }
-                    val initialQty = item.currentStock.coerceAtLeast(0)
+                    val initialQty = item.currentStock.coerceIn(0, 10_000_000)
                     if (initialQty > 0) {
                         t.set(txRef, mapOf(
                             "itemId" to itemId, "itemCode" to item.itemCode.take(128),
@@ -1368,6 +1372,9 @@ class FirestoreRepository(
                         workingBatches += b.copy(quantity = q)
                     }
                 }
+            }
+            if (workingBatches.sumOf { it.quantity } != currentStock) {
+                throw InventoryException("Tracked batch quantities do not match the item balance. Reconcile this item before receiving another batch.")
             }
 
             if (matchingExisting != null && existingBatchSnaps[matchingExisting.id]?.exists() == true) {
