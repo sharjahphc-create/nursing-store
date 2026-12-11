@@ -1177,7 +1177,7 @@ class FirestoreRepository(
                 t.set(auditLog, mapOf(
                     "operationId" to auditLog.id, "operation" to "ITEM_UPDATED",
                     "itemId" to itemId, "itemCode" to before.getString("itemCode").orEmpty(),
-                    "itemName" to before.getString("name").orEmpty(), "batchMovements" to emptyList<Map<String, Any>>(),
+                    "itemName" to before.getString("name").orEmpty(), "batchIds" to emptyList<String>(), "batchMovements" to emptyList<Map<String, Any>>(),
                     "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "quantityChanged" to 0,
