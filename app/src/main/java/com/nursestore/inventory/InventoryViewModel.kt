@@ -261,6 +261,16 @@ class InventoryViewModel(
                 .catch { handleFlowError(it) }
                 .collect { isAdmin ->
                     _isFirebaseAdmin.value = isAdmin
+                    val clinicId = selectedClinic.value?.id
+                    if (isAdmin && !clinicId.isNullOrBlank()) {
+                        repo.migrateLegacyPinCredentials(clinicId)
+                            .onSuccess { migrated ->
+                                if (migrated > 0) eventChannel.send("Secured $migrated legacy staff PIN credential(s).")
+                            }
+                            .onFailure { error ->
+                                eventChannel.send("PIN security migration could not finish: ${error.message ?: "try again later"}.")
+                            }
+                    }
                 }
         }
 
@@ -614,14 +624,18 @@ class InventoryViewModel(
 
     // ---- PIN & Store User Management --------------------------------------------
 
-    fun unlockWithPin(pin: String): StoreUser? {
-        val digest = hashPin(pin)
-        val matched = _storeUsers.value.firstOrNull { it.active && it.pinHash == digest }
-        if (matched != null) {
-            _activeStoreUser.value = matched
-            prefs.edit().putString("staff", matched.name).apply()
+    fun unlockWithPin(pin: String, onResult: (Result<StoreUser>) -> Unit) {
+        val clinicId = selectedClinic.value?.id
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            repo.verifyStaffPin(clinicId, pin)
+                .onSuccess { matched ->
+                    _activeStoreUser.value = matched
+                    prefs.edit().putString("staff", matched.name).apply()
+                    onResult(Result.success(matched))
+                }
+                .onFailure { onResult(Result.failure(it)) }
         }
-        return matched
     }
 
     fun lockSession() {
