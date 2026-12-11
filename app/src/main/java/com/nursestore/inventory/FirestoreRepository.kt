@@ -1769,6 +1769,9 @@ class FirestoreRepository(
             } else {
                 trimmedNotes
             }.take(500)
+            val auditReason = if (type == TxType.DISPOSED) {
+                listOf(wardOrSupplier.trim(), finalNotes).filter { it.isNotBlank() }.joinToString(" · ").take(500)
+            } else finalNotes
 
             t.set(
                 logRef,
@@ -1810,7 +1813,7 @@ class FirestoreRepository(
                     "staffName" to staffName.trim().ifEmpty { "Staff" }.take(100),
                     "staffUserId" to staffUserId.trim().take(128),
                     "staffRole" to staffRole.trim().take(20),
-                    "reason" to finalNotes,
+                    "reason" to auditReason,
                     "clinicId" to clinicId,
                     "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
