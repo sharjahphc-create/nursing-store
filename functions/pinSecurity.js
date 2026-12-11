@@ -52,4 +52,16 @@ async function verifyCredential(pin, credential) {
   }
 }
 
-module.exports = { isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential };
+function selectEligibleStaffProfiles(profiles, uid, isClinicAdmin) {
+  const active = profiles.filter((profile) => profile.active === true);
+  if (isClinicAdmin) return active;
+  const personalProfiles = profiles.filter((profile) => profile.acceptedByUid === uid);
+  if (personalProfiles.length > 0) {
+    return personalProfiles.filter((profile) => profile.active === true);
+  }
+  return active.filter((profile) => profile.acceptedByUid === "" && profile.role === "STAFF");
+}
+
+module.exports = {
+  isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential, selectEligibleStaffProfiles,
+};
