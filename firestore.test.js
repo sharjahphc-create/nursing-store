@@ -317,7 +317,7 @@ test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outs
         expiryDate: "2028-12-20", clinicId: CLINIC_A, memberUids: [ADMIN_A], lastUpdated: importTime,
       });
       batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc(opId), {
-        operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code,
+        operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code, "batchIds": [],
         itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
         itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
         actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
@@ -403,7 +403,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     lastUpdated: txTime,
   });
   disposeBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_dispose_1"), {
-    operationId: "tx_dispose_1", operation: "DISPOSAL", itemId: "EXP-001",
+    operationId: "tx_dispose_1", operation: "DISPOSAL", itemId: "EXP-001", "batchIds": [],
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 12, itemStockAfter: 0, quantityChanged: -12, oldValues: {}, newValues: {},
     actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
@@ -440,7 +440,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     lastUpdated: restockTime,
   });
   restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_restock_1"), {
-    operationId: "tx_restock_1", operation: "STOCK_IN", itemId: "EXP-001",
+    operationId: "tx_restock_1", operation: "STOCK_IN", itemId: "EXP-001", "batchIds": [],
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 0, itemStockAfter: 30, quantityChanged: 30, oldValues: {}, newValues: {},
     actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
@@ -551,7 +551,7 @@ test("Items support separate itemCode and editable product barcode while remaini
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], lastUpdated: t1,
   });
   createItemBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("create-cs-iv-001"), {
-    operationId: "create-cs-iv-001", operation: "OPENING_BALANCE",
+    operationId: "create-cs-iv-001", operation: "OPENING_BALANCE", "batchIds": [],
     itemId: "CS-IV-001", itemCode: "CS-IV-001", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
@@ -648,7 +648,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdAt: now, lastUpdated: now,
   });
   createBatch.set(auditRef.doc("create_op_1"), {
-    operationId: "create_op_1", operation: "OPENING_BALANCE",
+    operationId: "create_op_1", operation: "OPENING_BALANCE", "batchIds": ["batch_1"],
     itemId: "CS-PARA-500", itemCode: "CS-PARA-500", itemName: "Paracetamol 500mg",
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 0, quantityAfter: 200, quantityChanged: 200 }],
     itemStockBefore: 0, itemStockAfter: 200, quantityChanged: 200,
@@ -668,7 +668,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     quantity: 180, lastOperationId: "out_op_1", lastUpdated: outTime,
   });
   outBatch.set(auditRef.doc("out_op_1"), {
-    operationId: "out_op_1", operation: "STOCK_OUT",
+    operationId: "out_op_1", operation: "STOCK_OUT", "batchIds": ["batch_1"],
     itemId: "CS-PARA-500", itemCode: "CS-PARA-500", itemName: "Paracetamol 500mg",
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 200, quantityAfter: 180, quantityChanged: -20 }],
     itemStockBefore: 200, itemStockAfter: 180, quantityChanged: -20,
