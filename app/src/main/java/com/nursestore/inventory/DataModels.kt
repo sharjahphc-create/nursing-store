@@ -168,6 +168,32 @@ data class StockTransaction(
     val notes: String = "",
 )
 
+/** Firestore subcollection: clinics/{clinicId}/inventory_audit_logs. Append-only detail for inventory and batch changes. */
+@Keep
+@IgnoreExtraProperties
+data class InventoryAuditLog(
+    @DocumentId val id: String = "",
+    val operationId: String = "",
+    val operation: String = "",
+    val itemId: String = "",
+    val itemCode: String = "",
+    val itemName: String = "",
+    val batchMovements: List<Map<String, Any>> = emptyList(),
+    val itemStockBefore: Int = 0,
+    val itemStockAfter: Int = 0,
+    val quantityChanged: Int = 0,
+    val oldValues: Map<String, Any> = emptyMap(),
+    val newValues: Map<String, Any> = emptyMap(),
+    val actorFirebaseUid: String = "",
+    val staffName: String = "",
+    val staffUserId: String = "",
+    val staffRole: String = "",
+    val reason: String = "",
+    val clinicId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val timestamp: Timestamp? = null,
+)
+
 /** Firestore subcollection: clinics/{clinicId}/store_users. Assigned Admin and Staff users identified by personal PIN. */
 @Keep
 @IgnoreExtraProperties
