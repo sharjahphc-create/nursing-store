@@ -91,11 +91,21 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                         Text(audit.itemName.ifBlank { audit.itemCode }, style = MaterialTheme.typography.bodyMedium, color = Palette.Ink)
                         Text("${audit.itemCode} · ${audit.staffName} · ${audit.actorFirebaseUid}",
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                        Text(audit.timestamp?.toDate()?.toString()?.take(16) ?: "Timestamp pending",
+                            style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
                         if (audit.reason.isNotBlank()) {
                             Text(audit.reason, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 2)
                         }
-                        if (audit.batchMovements.isNotEmpty()) {
-                            Text("${audit.batchMovements.size} batch movement(s)",
+                        audit.batchMovements.take(4).forEach { movement ->
+                            val batchLabel = movement["batchNumber"]?.toString().orEmpty()
+                                .ifBlank { movement["batchId"]?.toString().orEmpty() }
+                            val before = movement["quantityBefore"]?.toString().orEmpty()
+                            val after = movement["quantityAfter"]?.toString().orEmpty()
+                            Text("Batch $batchLabel · $before → $after",
+                                style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                        }
+                        if (audit.batchMovements.size > 4) {
+                            Text("and ${audit.batchMovements.size - 4} more batch changes",
                                 style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
                         }
                     }
