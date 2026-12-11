@@ -178,7 +178,7 @@ fun PinLockScreen(
                 PinPadCard(
                     clinicName = clinic.name,
                     activeUserCount = users.count { it.active },
-                    onSubmitPin = { pin -> vm.unlockWithPin(pin) },
+                    onSubmitPin = { pin, onResult -> vm.unlockWithPin(pin, onResult) },
                 )
             }
         }
@@ -189,10 +189,11 @@ fun PinLockScreen(
 private fun PinPadCard(
     clinicName: String,
     activeUserCount: Int,
-    onSubmitPin: (String) -> StoreUser?,
+    onSubmitPin: (String, (Result<StoreUser>) -> Unit) -> Unit,
 ) {
     var digits by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
 
     fun pushDigit(d: Char) {
         if (digits.length >= 6) return
@@ -200,10 +201,16 @@ private fun PinPadCard(
         digits = next
         error = null
         if (next.length == 6) {
-            val matched = onSubmitPin(next)
-            if (matched == null) {
-                error = "PIN not recognized for $clinicName."
-                digits = ""
+            isChecking = true
+            onSubmitPin(next) { result ->
+                isChecking = false
+                result.onSuccess {
+                    digits = ""
+                    error = null
+                }.onFailure { failure ->
+                    error = failure.message ?: "PIN could not be verified. Please try again."
+                    digits = ""
+                }
             }
         }
     }
@@ -245,6 +252,15 @@ private fun PinPadCard(
                             .border(2.dp, if (filled) Palette.Scrub else Palette.Rule, CircleShape)
                     )
                 }
+            }
+
+            if (isChecking) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Palette.Scrub,
+                    trackColor = Palette.Rule,
+                )
+                Text("Verifying PIN securely...", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
             }
 
             error?.let {
