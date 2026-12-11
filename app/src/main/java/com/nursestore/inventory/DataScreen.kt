@@ -117,7 +117,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                     }
                 }
                 if (auditLogs.size > 50) {
-                    Text("Showing the latest 50 here. Export the audit CSV for the full available history.",
+                    Text("Showing the latest 50 here. The audit CSV exports up to the latest 1,000 events.",
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 }
             }
