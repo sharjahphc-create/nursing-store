@@ -163,6 +163,9 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   });
   await assertSucceeds(batchA.commit());
   await assertSucceeds(dbA.collection("user_clinics").doc(ADMIN_A).collection("clinics").get());
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await seedStaffSession(ctx.firestore(), ADMIN_A, CLINIC_A, "admin_a_pin", "ADMIN");
+  });
 
   const openingSeed = dbA.batch();
   openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("8901234500012"), {
@@ -185,7 +188,7 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     itemId: "8901234500012", itemCode: "8901234500012", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
     oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin",
-    staffUserId: "", staffRole: "ADMIN", reason: "Test opening balance",
+    staffUserId: "admin_a_pin", staffRole: "ADMIN", reason: "Test opening balance",
     clinicId: CLINIC_A, memberUids: [ADMIN_A], timestamp: now,
   });
   await assertSucceeds(openingSeed.commit());
@@ -229,6 +232,12 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
       joinCode: CODE_A,
       joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_a_pin").set({
+      name: "Admin A", role: "ADMIN", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A], createdByUid: ADMIN_A, inviteCode: "",
+      inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A, createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, ADMIN_A, CLINIC_A, "admin_a_pin", "ADMIN");
   });
 
   const dbA = testEnv.authenticatedContext(ADMIN_A).firestore();
@@ -416,8 +425,8 @@ test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outs
       operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code, "batchIds": [],
       itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
       itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
-      actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
-      staffRole: "", reason: "Test CSV import", clinicId: CLINIC_A,
+      actorFirebaseUid: ADMIN_A, staffName: "Admin A", staffUserId: "admin_a_pin",
+      staffRole: "ADMIN", reason: "Test CSV import", clinicId: CLINIC_A,
       memberUids: [ADMIN_A], timestamp: importTime,
     });
     await assertSucceeds(batch.commit());
@@ -663,6 +672,12 @@ test("Items support separate itemCode and editable product barcode while remaini
       joinCode: CODE_A,
       joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
+      name: "Nurse", role: "STAFF", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A, inviteCode: "",
+      inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A, createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
     // Legacy item without barcode field
     await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").set({
       itemCode: "CS-LEGACY-1",
@@ -696,7 +711,7 @@ test("Items support separate itemCode and editable product barcode while remaini
     itemId: "CS-IV-001", itemCode: "CS-IV-001", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Opening stock",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: t1,
   });
   await assertSucceeds(createItemBatch.commit());
@@ -801,7 +816,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 0, quantityAfter: 200, quantityChanged: 200 }],
     itemStockBefore: 0, itemStockAfter: 200, quantityChanged: 200,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Opening stock",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: now,
   });
   await assertSucceeds(createBatch.commit());
