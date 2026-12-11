@@ -1195,6 +1195,18 @@ class FirestoreRepository(
             if (ids.distinct().size != ids.size) {
                 throw InventoryException("The import contains duplicate item codes. Correct the CSV and try again.")
             }
+            val existingCodes = mutableListOf<String>()
+            ids.forEachIndexed { index, id ->
+                if (itemsRef(clinicId).document(id).get().await().exists()) {
+                    existingCodes += list[index].itemCode
+                }
+            }
+            if (existingCodes.isNotEmpty()) {
+                throw InventoryException(
+                    "Import cancelled. These item codes already exist: ${existingCodes.take(8).joinToString(", ")}" +
+                        if (existingCodes.size > 8) " and ${existingCodes.size - 8} more." else "."
+                )
+            }
 
             // Imports are create-only: existing stock must never be silently overwritten.
             // Each item, its opening batch, movement history and audit event commit atomically.
