@@ -685,7 +685,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
   await assertFails(auditRef.doc("out_op_1").delete());
   await assertFails(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("out_op_1").delete());
 
-  // Batch history is retained even for clinic admins; retire stock with an audited disposal instead.
+  // Batch deletion is blocked during normal clinic use, including for admins.
   await assertFails(batchRef.delete());
   await assertFails(dbAdmin.collection("clinics").doc(CLINIC_A).collection("inventory_batches").doc("batch_1").delete());
 
