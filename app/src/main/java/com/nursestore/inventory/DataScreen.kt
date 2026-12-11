@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
     val preview by vm.importPreview.collectAsStateWithLifecycle()
     val busy by vm.importBusy.collectAsStateWithLifecycle()
+    val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -64,8 +65,45 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                 export(ExportKind.INVENTORY, CsvHelper.inventoryFileName())
             }
             HorizontalDivider(color = Palette.Rule)
-            ExportRow("Movement log", "All stock in and out, with nurse and ward.", "Export") {
+            ExportRow("Movement log", "Stock IN, OUT and disposal entries.", "Export") {
                 export(ExportKind.TRANSACTIONS, CsvHelper.transactionsFileName())
+            }
+            HorizontalDivider(color = Palette.Rule)
+            ExportRow("Detailed audit trail", "Before/after balances, staff identity and batch changes.", "Export") {
+                export(ExportKind.AUDIT, CsvHelper.auditFileName())
+            }
+        }
+
+        Panel("Audit trail · ${auditLogs.size}") {
+            if (auditLogs.isEmpty()) {
+                Text("No audit events recorded yet.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            } else {
+                auditLogs.take(50).forEachIndexed { index, audit ->
+                    if (index > 0) HorizontalDivider(color = Palette.Rule)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(audit.operation.replace('_', ' '), style = MaterialTheme.typography.labelLarge,
+                                color = if (audit.operation == "DISPOSAL") Palette.Warn else Palette.ScrubDeep,
+                                modifier = Modifier.weight(1f))
+                            Text("${audit.itemStockBefore} → ${audit.itemStockAfter}",
+                                style = MaterialTheme.typography.labelLarge, color = Palette.Ink)
+                        }
+                        Text(audit.itemName.ifBlank { audit.itemCode }, style = MaterialTheme.typography.bodyMedium, color = Palette.Ink)
+                        Text("${audit.itemCode} · ${audit.staffName} · ${audit.actorFirebaseUid}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                        if (audit.reason.isNotBlank()) {
+                            Text(audit.reason, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 2)
+                        }
+                        if (audit.batchMovements.isNotEmpty()) {
+                            Text("${audit.batchMovements.size} batch movement(s)",
+                                style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                        }
+                    }
+                }
+                if (auditLogs.size > 50) {
+                    Text("Showing the latest 50 here. Export the audit CSV for the full available history.",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                }
             }
         }
 
