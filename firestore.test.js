@@ -406,7 +406,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     operationId: "tx_dispose_1", operation: "DISPOSAL", itemId: "EXP-001",
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 12, itemStockAfter: 0, quantityChanged: -12, oldValues: {}, newValues: {},
-    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
     staffRole: "STAFF", reason: "Expired stock", clinicId: CLINIC_A,
     memberUids: [ADMIN_A, NURSE_A], timestamp: txTime,
   });
@@ -442,7 +442,7 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     operationId: "tx_restock_1", operation: "STOCK_IN", itemId: "EXP-001",
     itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
     itemStockBefore: 0, itemStockAfter: 30, quantityChanged: 30, oldValues: {}, newValues: {},
-    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "",
     staffRole: "STAFF", reason: "Restock", clinicId: CLINIC_A,
     memberUids: [ADMIN_A, NURSE_A], timestamp: restockTime,
   });
@@ -651,7 +651,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 0, quantityAfter: 200, quantityChanged: 200 }],
     itemStockBefore: 0, itemStockAfter: 200, quantityChanged: 200,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "nurse_doc", staffRole: "STAFF", reason: "Opening stock",
+    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: now,
   });
   await assertSucceeds(createBatch.commit());
@@ -671,7 +671,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 200, quantityAfter: 180, quantityChanged: -20 }],
     itemStockBefore: 200, itemStockAfter: 180, quantityChanged: -20,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "nurse_doc", staffRole: "STAFF", reason: "Ward issue",
+    staffUserId: "", staffRole: "STAFF", reason: "Ward issue",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: outTime,
   });
   await assertSucceeds(outBatch.commit());
