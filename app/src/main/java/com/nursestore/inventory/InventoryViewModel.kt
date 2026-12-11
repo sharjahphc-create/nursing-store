@@ -234,6 +234,7 @@ class InventoryViewModel(
     init {
         viewModelScope.launch {
             _selectedClinicId.value?.takeIf { it.isNotBlank() }?.let { savedId ->
+                repo.revokeStaffSession(savedId)
                 repo.ensureUserClinicPointer(savedId)
             }
             repo.observeMyClinics()
