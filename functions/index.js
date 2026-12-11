@@ -5,7 +5,8 @@ const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestor
 const { isValidPin, legacySha256, safeEqualHex, hashPin, verifyCredential } = require("./pinSecurity");
 
 initializeApp();
-const db = getFirestore();
+const FIRESTORE_DATABASE_ID = "ai-studio-android-nursings-de871f16-2555-4f99-afc1-3e317e94d0e1";
+const db = getFirestore(undefined, FIRESTORE_DATABASE_ID);
 
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
@@ -180,7 +181,7 @@ exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
       throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
     }
     const oldHash = other.get("pinHash");
-    if (!cred.exists && typeof oldHash === "string" && legacySha256(pin) === oldHash.toLowerCase()) {
+    if (!cred.exists && typeof oldHash === "string" && safeEqualHex(legacySha256(pin), oldHash.toLowerCase())) {
       throw new HttpsError("already-exists", `That PIN is already assigned to ${other.get("name") || "another staff member"}.`);
     }
   }
