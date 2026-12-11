@@ -87,11 +87,20 @@ async function resetAttempts(ref) {
 
 async function eligibleUsers(clinicId, uid, isClinicAdmin) {
   const usersRef = db.collection(`clinics/${clinicId}/store_users`);
-  const snap = isClinicAdmin
-    ? await usersRef.get()
-    : await usersRef.where("memberUids", "array-contains", uid).get();
-  const profiles = snap.docs.map((doc) => ({ doc, ...doc.data() }));
-  return selectEligibleStaffProfiles(profiles, uid, isClinicAdmin).map((profile) => profile.doc);
+  if (isClinicAdmin) {
+    const all = await usersRef.get();
+    return all.docs.filter((doc) => doc.get("active") === true);
+  }
+
+  const personal = await usersRef.where("acceptedByUid", "==", uid).get();
+  if (personal.docs.length > 0) {
+    const profiles = personal.docs.map((doc) => ({ doc, ...doc.data() }));
+    return selectEligibleStaffProfiles(profiles, uid, false).map((profile) => profile.doc);
+  }
+
+  const fallback = await usersRef.where("memberUids", "array-contains", uid).get();
+  const profiles = fallback.docs.map((doc) => ({ doc, ...doc.data() }));
+  return selectEligibleStaffProfiles(profiles, uid, false).map((profile) => profile.doc);
 }
 
 async function verifyOne(clinicId, userDoc, pin) {
