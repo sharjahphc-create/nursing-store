@@ -555,7 +555,7 @@ service cloud.firestore {
           && !exists(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
           && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId))
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operationId == incoming().lastOperationId
-          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operation in ['ITEM_CREATED', 'OPENING_BALANCE', 'CSV_IMPORT', 'STOCK_IN']
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.operation in ['ITEM_CREATED', 'OPENING_BALANCE', 'CSV_IMPORT', 'STOCK_IN', 'STOCK_OUT', 'DISPOSAL']
           && batchId in getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.batchIds
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId
           && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid;
