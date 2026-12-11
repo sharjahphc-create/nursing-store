@@ -10,6 +10,7 @@ Its goal is fast, safe supply tracking with FEFO batch expiry control, Smart Pro
 - Separate Central Store item code and editable product barcode matching/linking.
 - Offline Smart Product Scanner (CameraX + ML Kit barcode/OCR, multi-stage scan, ambiguous-date confirmation, zero-permission Photo Picker) wired into Home, Add/Edit Item, and Stock IN.
 - CSV import/export, admin stock alerts, deployed Firestore rules, and 14 passing Smart Scan unit tests.
+- Project handover docs added (`HANDOVER.md`, `AGENTS.md`, `CLAUDE.md`, `handover_update.md`).
 
 ## 3. What's Next
 - Real-device testing of Smart Scan OCR/barcode accuracy on physical medical packaging.
