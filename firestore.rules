@@ -42,7 +42,6 @@ service cloud.firestore {
     function isValidClinic(data) {
       return data.keys().hasAll(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['name', 'joinCode', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt', 'deleting'])
-        && !('pinHash' in data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12 && data.joinCode.matches('^[A-Z0-9]+$')
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -93,7 +92,8 @@ service cloud.firestore {
     }
 
     function isValidStoreUser(data, clinicId) {
-      return data.keys().hasAll([
+      return !('pinHash' in data)
+        && data.keys().hasAll([
           'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'createdAt', 'updatedAt'
         ])
