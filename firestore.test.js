@@ -187,7 +187,7 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     operationId: "seed-audit-1", operation: "OPENING_BALANCE", "batchIds": [],
     itemId: "8901234500012", itemCode: "8901234500012", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
-    oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin",
+    oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin A",
     staffUserId: "admin_a_pin", staffRole: "ADMIN", reason: "Test opening balance",
     clinicId: CLINIC_A, memberUids: [ADMIN_A], timestamp: now,
   });
