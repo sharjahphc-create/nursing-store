@@ -314,7 +314,18 @@ class FirestoreRepository(
             ),
         )
         batch.commit().await()
-        setStaffPinCredential(clinicId, userRef.id, cleanPin)
+        try {
+            setStaffPinCredential(clinicId, userRef.id, cleanPin)
+        } catch (error: Exception) {
+            val cleanup = db.batch()
+            cleanup.delete(userRef)
+            cleanup.delete(membersRef(clinicId).document(uid))
+            cleanup.delete(userClinicsRef(uid).document(clinicId))
+            cleanup.delete(codesRef.document(joinCode))
+            cleanup.delete(clinicRef)
+            runCatching { cleanup.commit().await() }
+            throw error
+        }
 
         val createdClinic = Clinic(
             id = clinicId,
