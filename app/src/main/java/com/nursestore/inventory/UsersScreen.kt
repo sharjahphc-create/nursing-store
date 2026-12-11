@@ -464,7 +464,6 @@ fun UsersScreen(
             existing = target,
             isSelf = activeUser?.id == target.id,
             isLastActiveAdmin = isLastAdmin,
-            existingUsers = users,
             onDismiss = { editingUser = null },
             onRegenerateInvite = { done ->
                 vm.regenerateUserInvite(target) { result ->
