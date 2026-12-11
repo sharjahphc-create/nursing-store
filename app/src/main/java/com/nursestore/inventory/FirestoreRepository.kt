@@ -1026,6 +1026,7 @@ class FirestoreRepository(
                     "operation" to if (initialQty > 0) "OPENING_BALANCE" else "ITEM_CREATED",
                     "itemId" to itemId, "itemCode" to normalizedItem.itemCode.take(128),
                     "itemName" to normalizedItem.name.take(200),
+                    "batchIds" to if (shouldCreateInitialBatch) listOf(batchRef.id) else emptyList<String>(),
                     "batchMovements" to if (shouldCreateInitialBatch) listOf(mapOf(
                         "batchId" to batchRef.id, "batchNumber" to normalizedItem.batchNumber.take(80),
                         "quantityBefore" to 0, "quantityAfter" to initialQty,
@@ -1107,7 +1108,7 @@ class FirestoreRepository(
                 t.set(auditLog, mapOf(
                     "operationId" to auditLog.id, "operation" to "ITEM_UPDATED",
                     "itemId" to item.id, "itemCode" to item.itemCode.take(128),
-                    "itemName" to updates["name"].toString(), "batchMovements" to emptyList<Map<String, Any>>(),
+                    "itemName" to updates["name"].toString(), "batchIds" to emptyList<String>(), "batchMovements" to emptyList<Map<String, Any>>(),
                     "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "quantityChanged" to 0, "oldValues" to oldValues, "newValues" to newValues,
@@ -1142,7 +1143,7 @@ class FirestoreRepository(
                 t.set(auditLog, mapOf(
                     "operationId" to auditLog.id, "operation" to "ITEM_UPDATED",
                     "itemId" to itemId, "itemCode" to before.getString("itemCode").orEmpty(),
-                    "itemName" to before.getString("name").orEmpty(), "batchMovements" to emptyList<Map<String, Any>>(),
+                    "itemName" to before.getString("name").orEmpty(), "batchIds" to emptyList<String>(), "batchMovements" to emptyList<Map<String, Any>>(),
                     "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
                     "quantityChanged" to 0,
@@ -1253,6 +1254,7 @@ class FirestoreRepository(
                         "operationId" to txRef.id, "operation" to "CSV_IMPORT",
                         "itemId" to itemId, "itemCode" to item.itemCode.take(128),
                         "itemName" to item.name.take(200),
+                        "batchIds" to if (shouldCreateBatch) listOf(batchRef.id) else emptyList<String>(),
                         "batchMovements" to if (shouldCreateBatch) listOf(mapOf(
                             "batchId" to batchRef.id, "batchNumber" to item.batchNumber.take(80),
                             "quantityBefore" to 0, "quantityAfter" to initialQty,
@@ -1510,6 +1512,8 @@ class FirestoreRepository(
                     "itemId" to itemId,
                     "itemCode" to itemCode,
                     "itemName" to (snap.getString("name") ?: "").take(200),
+                    "batchIds" to batchMovements.mapNotNull { it["batchId"] as? String }.distinct(),
+                    "batchIds" to batchMovements.mapNotNull { it["batchId"] as? String }.distinct(),
                     "batchMovements" to batchMovements,
                     "itemStockBefore" to currentStock,
                     "itemStockAfter" to totalStock,
