@@ -692,10 +692,20 @@ class InventoryViewModel(
         onResult: (String?) -> Unit,
     ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        val isCurrentSession = _activeStoreUser.value?.id == user.id
         viewModelScope.launch {
             repo.updateStoreUser(clinicId, user.id, name, role, newPin, active, user.inviteCode)
                 .onSuccess {
-                    eventChannel.send("Updated $name.")
+                    if (isCurrentSession && (!active || role != user.role || !newPin.isNullOrBlank())) {
+                        lockSession()
+                    }
+                    eventChannel.send(
+                        if (isCurrentSession && (!active || role != user.role || !newPin.isNullOrBlank())) {
+                            "Updated $name. Enter the PIN again to continue."
+                        } else {
+                            "Updated $name."
+                        }
+                    )
                     onResult(null)
                 }
                 .onFailure { onResult(it.message ?: "Could not update user.") }
