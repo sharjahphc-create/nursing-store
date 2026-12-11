@@ -1,27 +1,37 @@
 # HANDOVER.md — Nursing Store
 
-## 1. App & Goal
-Clinic inventory app with FEFO batches, Smart Scan, audit history, forecasting, CSV workflows, and Cloud Firestore sync.
+## 1. App
+Clinic inventory with FEFO, Smart Scan, audit, forecasts, CSV, and Firestore.
 
-## 2. Done & Working
-- Existing inventory, forecasting, Smart Scan, and CSV features retained.
-- Security Phase 1 completed & deployed: `/clinics/{id}/members/{uid}` is sole access authority; `/user_clinics/{uid}/clinics/{clinicId}` handles clinic discovery (`clinics` root `list` disabled).
-- `store_users` credentials isolated: Staff read only their own `acceptedByUid` profile or unclaimed `STAFF` profiles, never `ADMIN` or peer `pinHash`es.
-- `inventory_audit_logs` & `stock_transactions` enforce `staffUserId`/`staffRole` parity (blocking Staff Admin-impersonation while keeping shared Admin-tablet logging).
-- Verified: 10/10 `firestore.test.js` emulator tests pass, `:app:testDebugUnitTest` passes, `compile_applet` passes, rules deployed.
+## 2. Verified on Main
+- Membership docs authorize clinic access; per-user pointers support discovery.
+- Staff reads restricted; audit records enforce identity/role parity.
+- Main: emulator tests, Android tests/build, and rules deployment passed.
 
-## 3. Next
-- Open each existing clinic as an Admin on the updated APK to backfill `user_clinics` discovery pointers for multi-clinic staff, and verify Stock IN/OUT, invites, revocation, and forecasts on device.
-- Optional Cloud Functions backend (outside Android-only build): move PIN verification off-client and mint Firebase Auth custom claims.
+## 3. PIN Security Branch
+Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
+- Functions verify PINs, set/reset PINs, and migrate legacy hashes.
+- Random-salted scrypt for new PINs; legacy SHA-256 credentials upgrade after verification.
+- Rate limit: five attempts per Google UID/clinic per 15 minutes, then 15-minute lockout.
+- Android PIN entry uses server verification; new PINs are set server-side.
+- Rules reject client `pinHash` writes and deny client access to `store_user_credentials`.
+- Stock audit events require server PIN sessions (8h), revoked on lock, restart, clinic switch, PIN reset, disable, or role change. One session per Google UID/clinic.
+- Google membership still grants Admin rights; never share Admin accounts. App Check is deferred.
+- Branch Functions tests, Android build/unit tests, and Firestore emulator tests have not run.
 
-## 4. Key Decisions & Bugs
-- Fixed broken `/clinics` `list` rule (`Null value error` on `isClinicMember`) using `/user_clinics/{uid}/clinics/{clinicId}` verified against `members/{uid}`.
-- Fixed `store_users` `allow list` static evaluation and missing `members/{adminUid}` test seeds. Minor deprecation warning on `Modifier.menuAnchor()` in `AddEditItemScreen.kt`.
+## 4. Rollout Gates
+1. Review/test branch; deploy Functions.
+2. Release updated APK to all devices; pause clinic creation, invite acceptance, and staff profile/PIN changes.
+3. Open each clinic as Admin; use Users & Invites → Migrate legacy PIN credentials.
+4. Deploy strict Firestore rules; resume user management.
+5. Verify PIN login, invites, revocation, stock movements, and audit attribution.
+Never migrate before all devices run the updated APK.
 
-## 5. Build & Run
+## 5. Commands
 - `./gradlew assembleDebug`
 - `./gradlew :app:testDebugUnitTest`
 - `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`
+- `cd functions && npm install && npm test`
 
-## 6. Do Not Change
-- Preserve `applicationId`/`namespace`, signing config/`debug.keystore*`, `firestore_database_id`, Google Sign-In gate, and Photo Picker.
+## 6. Preserve
+Keep package/namespace, signing config, `debug.keystore*`, `firestore_database_id`, Google Sign-In gate, and Photo Picker unchanged.

@@ -89,6 +89,9 @@ fun UsersScreen(
     var showDeleteClinic by remember { mutableStateOf(false) }
     var deleteClinicBusy by remember { mutableStateOf(false) }
     var deleteClinicError by remember { mutableStateOf<String?>(null) }
+    var showPinMigrationConfirm by remember { mutableStateOf(false) }
+    var pinMigrationBusy by remember { mutableStateOf(false) }
+    var pinMigrationError by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -138,6 +141,38 @@ fun UsersScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
+            }
+        }
+
+        if (isFirebaseAdmin) {
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .background(Palette.ScrubTint, RoundedCornerShape(10.dp))
+                        .border(1.dp, Palette.Scrub.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Secure staff PIN credentials", style = MaterialTheme.typography.titleSmall, color = Palette.ScrubDeep)
+                    Text(
+                        "Move legacy PIN hashes out of staff profiles into server-only storage. Existing PINs stay the same.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            pinMigrationError = null
+                            showPinMigrationConfirm = true
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Palette.Scrub),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("migrate_legacy_pins_button"),
+                    ) {
+                        Text("Migrate legacy PIN credentials")
+                    }
+                }
             }
         }
 
@@ -316,6 +351,60 @@ fun UsersScreen(
         }
     }
 
+    if (showPinMigrationConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!pinMigrationBusy) showPinMigrationConfirm = false },
+            containerColor = Palette.Surface,
+            title = { Text("Migrate legacy PIN credentials?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Do this only after every device using ${clinic.name} has installed the updated app. Once migrated, older app versions can no longer verify staff PINs. The PINs themselves do not change.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Muted,
+                    )
+                    pinMigrationError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Low)
+                    }
+                    if (pinMigrationBusy) {
+                        CircularProgressIndicator(Modifier.size(22.dp), color = Palette.Scrub, strokeWidth = 2.dp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !pinMigrationBusy,
+                    onClick = {
+                        pinMigrationBusy = true
+                        pinMigrationError = null
+                        vm.migrateLegacyPinCredentials(clinic.id) { result ->
+                            pinMigrationBusy = false
+                            result.onSuccess { migrated ->
+                                showPinMigrationConfirm = false
+                                vm.notifyMessage(
+                                    if (migrated > 0) "Secured $migrated legacy PIN credential(s) for ${clinic.name}."
+                                    else "PIN migration check completed. No legacy PIN hashes remained for ${clinic.name}."
+                                )
+                            }.onFailure { error ->
+                                pinMigrationError = error.message ?: "PIN migration failed. Please try again."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Scrub),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Migrate PINs")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pinMigrationBusy,
+                    onClick = { showPinMigrationConfirm = false },
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showTransferSheet) {
         val candidates = users.filter { it.active && it.id != activeUser?.id }
         TransferAdminSheet(
@@ -353,7 +442,6 @@ fun UsersScreen(
         UserPinSheet(
             existing = null,
             isSelf = false,
-            existingUsers = users,
             onDismiss = { showCreateSheet = false },
             onSave = { name, role, pin, _, done ->
                 vm.createStoreUser(name, role, pin) { result ->
@@ -376,7 +464,6 @@ fun UsersScreen(
             existing = target,
             isSelf = activeUser?.id == target.id,
             isLastActiveAdmin = isLastAdmin,
-            existingUsers = users,
             onDismiss = { editingUser = null },
             onRegenerateInvite = { done ->
                 vm.regenerateUserInvite(target) { result ->
@@ -476,7 +563,6 @@ private fun UserPinSheet(
     existing: StoreUser?,
     isSelf: Boolean,
     isLastActiveAdmin: Boolean = false,
-    existingUsers: List<StoreUser>,
     onDismiss: () -> Unit,
     onRegenerateInvite: (((String?) -> Unit) -> Unit)? = null,
     onSave: (name: String, role: String, pin: String, active: Boolean, done: (String?) -> Unit) -> Unit,
@@ -492,14 +578,8 @@ private fun UserPinSheet(
     val pinValid = if (isEdit && pin.isBlank()) true else (pin.length == 6 && pin.all(Char::isDigit))
     val valid = name.isNotBlank() && pinValid && !busy
 
-    fun generateUniquePin(): String {
-        val taken = existingUsers.filter { it.active && it.id != existing?.id }.map { it.pinHash }.toSet()
-        repeat(50) {
-            val candidate = "%06d".format(Random.nextInt(100000, 1000000))
-            if (hashPin(candidate) !in taken) return candidate
-        }
-        return "%06d".format(Random.nextInt(100000, 1000000))
-    }
+    fun generateUniquePin(): String =
+        "%06d".format(Random.nextInt(100000, 1000000))
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },

@@ -58,7 +58,9 @@ fun PinLockScreen(
 ) {
     val users by vm.storeUsers.collectAsStateWithLifecycle()
     val usersLoaded by vm.usersLoaded.collectAsStateWithLifecycle()
+    val sessionInitializationComplete by vm.sessionInitializationComplete.collectAsStateWithLifecycle()
     val syncError by vm.syncError.collectAsStateWithLifecycle()
+    var isPinVerifying by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -96,6 +98,7 @@ fun PinLockScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
+                    enabled = !isPinVerifying,
                     onClick = onSwitchClinic,
                     modifier = Modifier.testTag("switch_clinic_button"),
                 ) {
@@ -104,6 +107,7 @@ fun PinLockScreen(
                     Text("Clinics")
                 }
                 TextButton(
+                    enabled = !isPinVerifying,
                     onClick = onSignOutGoogle,
                     modifier = Modifier.testTag("sign_out_google_button"),
                 ) {
@@ -175,11 +179,34 @@ fun PinLockScreen(
             }
 
             else -> {
-                PinPadCard(
-                    clinicName = clinic.name,
-                    activeUserCount = users.count { it.active },
-                    onSubmitPin = { pin -> vm.unlockWithPin(pin) },
-                )
+                if (sessionInitializationComplete) {
+                    PinPadCard(
+                        clinicName = clinic.name,
+                        activeUserCount = users.count { it.active },
+                        onSubmitPin = { pin, onResult ->
+                            isPinVerifying = true
+                            vm.unlockWithPin(pin) { result ->
+                                isPinVerifying = false
+                                onResult(result)
+                            }
+                        },
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Palette.Surface,
+                        border = BorderStroke(1.dp, Palette.Rule),
+                    ) {
+                        Column(
+                            Modifier.padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Securing previous session...", style = MaterialTheme.typography.titleMedium)
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Palette.Scrub, trackColor = Palette.Rule)
+                        }
+                    }
+                }
             }
         }
     }
@@ -189,10 +216,11 @@ fun PinLockScreen(
 private fun PinPadCard(
     clinicName: String,
     activeUserCount: Int,
-    onSubmitPin: (String) -> StoreUser?,
+    onSubmitPin: (String, (Result<StoreUser>) -> Unit) -> Unit,
 ) {
     var digits by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
 
     fun pushDigit(d: Char) {
         if (digits.length >= 6) return
@@ -200,10 +228,16 @@ private fun PinPadCard(
         digits = next
         error = null
         if (next.length == 6) {
-            val matched = onSubmitPin(next)
-            if (matched == null) {
-                error = "PIN not recognized for $clinicName."
-                digits = ""
+            isChecking = true
+            onSubmitPin(next) { result ->
+                isChecking = false
+                result.onSuccess {
+                    digits = ""
+                    error = null
+                }.onFailure { failure ->
+                    error = failure.message ?: "PIN could not be verified. Please try again."
+                    digits = ""
+                }
             }
         }
     }
@@ -245,6 +279,15 @@ private fun PinPadCard(
                             .border(2.dp, if (filled) Palette.Scrub else Palette.Rule, CircleShape)
                     )
                 }
+            }
+
+            if (isChecking) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Palette.Scrub,
+                    trackColor = Palette.Rule,
+                )
+                Text("Verifying PIN securely...", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
             }
 
             error?.let {

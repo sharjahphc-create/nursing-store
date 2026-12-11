@@ -17,11 +17,19 @@ const CLINIC_B = "clinic_b";
 const CODE_A = "CLINICA1";
 const CODE_B = "CLINICB2";
 const INVITE_CODE = "SARA4821";
-const PIN_HASH_1 = "a".repeat(64);
-const PIN_HASH_2 = "b".repeat(64);
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
+
+async function seedStaffSession(db, uid, clinicId, staffUserId, staffRole = "STAFF") {
+  await db.collection("staff_sessions").doc(uid).collection("clinics").doc(clinicId).set({
+    uid,
+    clinicId,
+    staffUserId,
+    staffRole,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  });
+}
 
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
@@ -60,7 +68,7 @@ test("Revoked clinic members cannot read records through stale memberUids arrays
       uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("staff_1").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_1, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
@@ -139,7 +147,6 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   batchA.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_a_pin"), {
     name: "Admin A",
     role: "ADMIN",
-    pinHash: PIN_HASH_1,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -156,6 +163,9 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   });
   await assertSucceeds(batchA.commit());
   await assertSucceeds(dbA.collection("user_clinics").doc(ADMIN_A).collection("clinics").get());
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await seedStaffSession(ctx.firestore(), ADMIN_A, CLINIC_A, "admin_a_pin", "ADMIN");
+  });
 
   const openingSeed = dbA.batch();
   openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("8901234500012"), {
@@ -177,8 +187,8 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     operationId: "seed-audit-1", operation: "OPENING_BALANCE", "batchIds": [],
     itemId: "8901234500012", itemCode: "8901234500012", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
-    oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin",
-    staffUserId: "", staffRole: "ADMIN", reason: "Test opening balance",
+    oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin A",
+    staffUserId: "admin_a_pin", staffRole: "ADMIN", reason: "Test opening balance",
     clinicId: CLINIC_A, memberUids: [ADMIN_A], timestamp: now,
   });
   await assertSucceeds(openingSeed.commit());
@@ -191,7 +201,6 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
     dbB.collection("clinics").doc(CLINIC_A).collection("store_users").doc("rogue").set({
       name: "Rogue",
       role: "ADMIN",
-      pinHash: PIN_HASH_2,
       active: true,
       clinicId: CLINIC_A,
       memberUids: [ADMIN_B],
@@ -223,6 +232,12 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
       joinCode: CODE_A,
       joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_a_pin").set({
+      name: "Admin A", role: "ADMIN", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A], createdByUid: ADMIN_A, inviteCode: "",
+      inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A, createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, ADMIN_A, CLINIC_A, "admin_a_pin", "ADMIN");
   });
 
   const dbA = testEnv.authenticatedContext(ADMIN_A).firestore();
@@ -230,7 +245,6 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
   createBatch.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc"), {
     name: "Nurse Sara",
     role: "STAFF",
-    pinHash: PIN_HASH_2,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -411,8 +425,8 @@ test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outs
       operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code, "batchIds": [],
       itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
       itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
-      actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
-      staffRole: "", reason: "Test CSV import", clinicId: CLINIC_A,
+      actorFirebaseUid: ADMIN_A, staffName: "Admin A", staffUserId: "admin_a_pin",
+      staffRole: "ADMIN", reason: "Test CSV import", clinicId: CLINIC_A,
       memberUids: [ADMIN_A], timestamp: importTime,
     });
     await assertSucceeds(batch.commit());
@@ -472,7 +486,6 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
     await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
       name: "Nurse Sara",
       role: "STAFF",
-      pinHash: PIN_HASH_2,
       active: true,
       clinicId: CLINIC_A,
       memberUids: [ADMIN_A, NURSE_A],
@@ -483,6 +496,8 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
       createdAt: now,
       updatedAt: now,
     });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
+    await seedStaffSession(db, ADMIN_A, CLINIC_A, "nurse_sara_doc");
     await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001").set({
       itemCode: "EXP-001",
       name: "Expired Sterile Gauze",
@@ -657,6 +672,12 @@ test("Items support separate itemCode and editable product barcode while remaini
       joinCode: CODE_A,
       joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
+      name: "Nurse", role: "STAFF", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A, inviteCode: "",
+      inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A, createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
     // Legacy item without barcode field
     await db.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").set({
       itemCode: "CS-LEGACY-1",
@@ -690,7 +711,7 @@ test("Items support separate itemCode and editable product barcode while remaini
     itemId: "CS-IV-001", itemCode: "CS-IV-001", itemName: "20G IV Cannula",
     batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Opening stock",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: t1,
   });
   await assertSucceeds(createItemBatch.commit());
@@ -756,6 +777,13 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     await db.collection("clinics").doc(CLINIC_A).collection("members").doc(ADMIN_A).set({
       uid: ADMIN_A, role: "ADMIN", joinCode: CODE_A, joinedAt: now,
     });
+    await db.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc").set({
+      name: "Nurse", role: "STAFF", active: true, clinicId: CLINIC_A,
+      memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
+      inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
+      createdAt: now, updatedAt: now,
+    });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_sara_doc");
   });
 
   const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
@@ -788,7 +816,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 0, quantityAfter: 200, quantityChanged: 200 }],
     itemStockBefore: 0, itemStockAfter: 200, quantityChanged: 200,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Opening stock",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: now,
   });
   await assertSucceeds(createBatch.commit());
@@ -808,7 +836,7 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
     batchMovements: [{ batchId: "batch_1", batchNumber: "B2026-001", quantityBefore: 200, quantityAfter: 180, quantityChanged: -20 }],
     itemStockBefore: 200, itemStockAfter: 180, quantityChanged: -20,
     oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
-    staffUserId: "", staffRole: "STAFF", reason: "Ward issue",
+    staffUserId: "nurse_sara_doc", staffRole: "STAFF", reason: "Ward issue",
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: outTime,
   });
   await assertSucceeds(outBatch.commit());
@@ -958,29 +986,30 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
       uid: NURSE_B, role: "STAFF", joinCode: CODE_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("admin_doc").set({
-      name: "Head Nurse", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      name: "Head Nurse", role: "ADMIN", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_a_doc").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: "NRSA12", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_b_doc").set({
-      name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+      name: "Nurse B", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_B], createdByUid: ADMIN_A,
       inviteCode: "NRSB34", inviteStatus: "ACCEPTED", acceptedByUid: NURSE_B,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("shared_staff_doc").set({
-      name: "Floor Nurse", role: "STAFF", pinHash: "d".repeat(64), active: true,
+      name: "Floor Nurse", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], createdByUid: ADMIN_A,
       inviteCode: "FLR567", inviteStatus: "PENDING", acceptedByUid: "",
       createdAt: now, updatedAt: now,
     });
+    await seedStaffSession(db, NURSE_A, CLINIC_A, "nurse_a_doc");
     await clinic.collection("inventory_items").doc("ITEM-1").set({
       itemCode: "ITEM-1", name: "Gloves M", category: "PPE",
       unitOfMeasure: "Boxes", currentStock: 50, batchRevision: 0,
@@ -992,6 +1021,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
 
   const dbAdmin = testEnv.authenticatedContext(ADMIN_A).firestore();
   const dbNurseA = testEnv.authenticatedContext(NURSE_A).firestore();
+  const dbNurseB = testEnv.authenticatedContext(NURSE_B).firestore();
   const clinicRefA = dbNurseA.collection("clinics").doc(CLINIC_A);
   const adminClinicRef = dbAdmin.collection("clinics").doc(CLINIC_A);
 
@@ -1016,6 +1046,26 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
     throw new Error(`Staff leaked protected store_users docs: ${visibleIds.join(",")}`);
   }
   await assertSucceeds(adminClinicRef.collection("store_users").get());
+
+  // PIN credential documents are inaccessible to every client, including clinic Admins.
+  await assertFails(clinicRefA.collection("store_user_credentials").doc("nurse_a_doc").get());
+  await assertFails(clinicRefA.collection("store_user_credentials").get());
+  await assertFails(adminClinicRef.collection("store_user_credentials").doc("nurse_a_doc").get());
+  await assertFails(adminClinicRef.collection("store_user_credentials").get());
+  await assertFails(dbNurseA.collection("staff_sessions").doc(NURSE_A).collection("clinics").doc(CLINIC_A).get());
+  await assertFails(dbAdmin.collection("staff_sessions").doc(ADMIN_A).collection("clinics").doc(CLINIC_A).set({
+    uid: ADMIN_A, clinicId: CLINIC_A, staffUserId: "admin_doc", staffRole: "ADMIN",
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  }));
+  await assertFails(adminClinicRef.collection("store_user_credentials").doc("rogue").set({
+    algorithm: "scrypt", salt: "not-for-client", hash: "not-for-client",
+  }));
+  await assertFails(adminClinicRef.collection("store_users").doc("legacy_hash_write").set({
+    name: "Legacy Hash Write", role: "STAFF", pinHash: "e".repeat(64), active: true,
+    clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
+    inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
+    createdAt: new Date(), updatedAt: new Date(),
+  }));
 
   // 2. Role & staffUserId integrity on stock_transactions / inventory_audit_logs:
   const t1 = new Date(Date.now() - 1000);
@@ -1046,6 +1096,20 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
     clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
   });
   await assertFails(spoofOtherStaff.commit());
+
+  // A valid Google member cannot move stock until a server-issued PIN session exists.
+  const noSessionBatch = dbNurseB.batch();
+  noSessionBatch.update(dbNurseB.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("ITEM-1"), {
+    currentStock: 49, batchRevision: 1, lastStockOperationId: "no_session_1", lastUpdated: t1,
+  });
+  noSessionBatch.set(dbNurseB.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("no_session_1"), {
+    operationId: "no_session_1", operation: "STOCK_OUT", itemId: "ITEM-1", itemCode: "ITEM-1",
+    itemName: "Gloves M", batchIds: [], batchMovements: [], itemStockBefore: 50, itemStockAfter: 49,
+    quantityChanged: -1, oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_B,
+    staffName: "Nurse B", staffUserId: "nurse_b_doc", staffRole: "STAFF", reason: "No PIN session",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A, NURSE_B], timestamp: t1,
+  });
+  await assertFails(noSessionBatch.commit());
 
   // Staff cannot mismatch stock_transactions.staffRole vs inventory_audit_logs.staffRole
   const mismatchTxBatch = dbNurseA.batch();
@@ -1089,7 +1153,7 @@ test("Role matrix isolates Admin/peer PIN hashes and blocks Staff role impersona
 
   // 3. Admin-only mutations blocked for Staff:
   await assertFails(clinicRefA.collection("store_users").doc("new_user").set({
-    name: "Rogue Staff", role: "ADMIN", pinHash: PIN_HASH_2, active: true,
+    name: "Rogue Staff", role: "ADMIN", active: true,
     clinicId: CLINIC_A, memberUids: [NURSE_A], createdByUid: NURSE_A,
     inviteCode: "", inviteStatus: "PENDING", acceptedByUid: "",
     createdAt: t1, updatedAt: t1,
@@ -1125,13 +1189,13 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
       clinicId: CLINIC_A, joinedAt: now,
     });
     await clinic.collection("store_users").doc("admin_doc").set({
-      name: "Admin A", role: "ADMIN", pinHash: PIN_HASH_1, active: true,
+      name: "Admin A", role: "ADMIN", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
       inviteCode: "", inviteStatus: "ACCEPTED", acceptedByUid: ADMIN_A,
       createdAt: now, updatedAt: now,
     });
     await clinic.collection("store_users").doc("nurse_a_doc").set({
-      name: "Nurse A", role: "STAFF", pinHash: PIN_HASH_2, active: true,
+      name: "Nurse A", role: "STAFF", active: true,
       clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], createdByUid: ADMIN_A,
       inviteCode: INVITE_CODE, inviteStatus: "ACCEPTED", acceptedByUid: NURSE_A,
       createdAt: now, updatedAt: now,
@@ -1194,7 +1258,7 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
   const codeB = "NRSB7788";
   const inviteBBatch = dbAdmin.batch();
   inviteBBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
-    name: "Nurse B", role: "STAFF", pinHash: "c".repeat(64), active: true,
+    name: "Nurse B", role: "STAFF", active: true,
     clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
     inviteCode: codeB, inviteStatus: "PENDING", acceptedByUid: "",
     createdAt: t1, updatedAt: t1,

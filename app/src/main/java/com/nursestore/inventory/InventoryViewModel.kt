@@ -96,6 +96,9 @@ class InventoryViewModel(
     private val _usersLoaded = MutableStateFlow(false)
     val usersLoaded: StateFlow<Boolean> = _usersLoaded.asStateFlow()
 
+    private val _sessionInitializationComplete = MutableStateFlow(false)
+    val sessionInitializationComplete: StateFlow<Boolean> = _sessionInitializationComplete.asStateFlow()
+
     private val _activeStoreUser = MutableStateFlow<StoreUser?>(null)
     val activeStoreUser: StateFlow<StoreUser?> = _activeStoreUser.asStateFlow()
 
@@ -234,8 +237,10 @@ class InventoryViewModel(
     init {
         viewModelScope.launch {
             _selectedClinicId.value?.takeIf { it.isNotBlank() }?.let { savedId ->
+                repo.revokeStaffSession(savedId)
                 repo.ensureUserClinicPointer(savedId)
             }
+            _sessionInitializationComplete.value = true
             repo.observeMyClinics()
                 .catch { handleFlowError(it) }
                 .collect { list ->
@@ -524,7 +529,17 @@ class InventoryViewModel(
 
     // ---- Clinic Selection & Lifecycle ------------------------------------------
 
-    fun selectClinic(clinicId: String) {
+    fun selectClinic(clinicId: String, preserveNewSession: Boolean = false) {
+        val previousClinicId = _selectedClinicId.value
+        val sessionsToRevoke = buildSet {
+            previousClinicId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (!preserveNewSession) add(clinicId)
+        }
+        _sessionInitializationComplete.value = false
+        viewModelScope.launch {
+            sessionsToRevoke.forEach { repo.revokeStaffSession(it) }
+            _sessionInitializationComplete.value = true
+        }
         autoPickedClinic = true
         sheet.value = null
         unknownCode.value = null
@@ -536,6 +551,10 @@ class InventoryViewModel(
     }
 
     fun clearSelectedClinic() {
+        val previousClinicId = _selectedClinicId.value
+        if (!previousClinicId.isNullOrBlank()) {
+            viewModelScope.launch { repo.revokeStaffSession(previousClinicId) }
+        }
         autoPickedClinic = true
         sheet.value = null
         unknownCode.value = null
@@ -553,7 +572,7 @@ class InventoryViewModel(
         viewModelScope.launch {
             repo.createClinic(clinicName, adminName, adminPin)
                 .onSuccess { (clinic, adminUser) ->
-                    selectClinic(clinic.id)
+                    selectClinic(clinic.id, preserveNewSession = true)
                     _activeStoreUser.value = adminUser
                     prefs.edit().putString("staff", adminUser.name).apply()
                     eventChannel.send("${clinic.name} created. Join code: ${clinic.joinCode}")
@@ -612,19 +631,37 @@ class InventoryViewModel(
         viewModelScope.launch { eventChannel.send(message) }
     }
 
+    fun migrateLegacyPinCredentials(clinicId: String, onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch {
+            repo.migrateLegacyPinCredentials(clinicId).also(onResult)
+        }
+    }
+
     // ---- PIN & Store User Management --------------------------------------------
 
-    fun unlockWithPin(pin: String): StoreUser? {
-        val digest = hashPin(pin)
-        val matched = _storeUsers.value.firstOrNull { it.active && it.pinHash == digest }
-        if (matched != null) {
-            _activeStoreUser.value = matched
-            prefs.edit().putString("staff", matched.name).apply()
+    fun unlockWithPin(pin: String, onResult: (Result<StoreUser>) -> Unit) {
+        val clinicId = selectedClinic.value?.id
+            ?: return onResult(Result.failure(InventoryException("No clinic selected.")))
+        viewModelScope.launch {
+            repo.verifyStaffPin(clinicId, pin)
+                .onSuccess { matched ->
+                    _activeStoreUser.value = matched
+                    prefs.edit().putString("staff", matched.name).apply()
+                    onResult(Result.success(matched))
+                }
+                .onFailure { onResult(Result.failure(it)) }
         }
-        return matched
     }
 
     fun lockSession() {
+        val clinicId = _selectedClinicId.value
+        if (!clinicId.isNullOrBlank()) {
+            _sessionInitializationComplete.value = false
+            viewModelScope.launch {
+                repo.revokeStaffSession(clinicId)
+                _sessionInitializationComplete.value = true
+            }
+        }
         sheet.value = null
         unknownCode.value = null
         _activeStoreUser.value = null
@@ -670,10 +707,20 @@ class InventoryViewModel(
         onResult: (String?) -> Unit,
     ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        val isCurrentSession = _activeStoreUser.value?.id == user.id
         viewModelScope.launch {
             repo.updateStoreUser(clinicId, user.id, name, role, newPin, active, user.inviteCode)
                 .onSuccess {
-                    eventChannel.send("Updated $name.")
+                    if (isCurrentSession && (!active || role != user.role || !newPin.isNullOrBlank())) {
+                        lockSession()
+                    }
+                    eventChannel.send(
+                        if (isCurrentSession && (!active || role != user.role || !newPin.isNullOrBlank())) {
+                            "Updated $name. Enter the PIN again to continue."
+                        } else {
+                            "Updated $name."
+                        }
+                    )
                     onResult(null)
                 }
                 .onFailure { onResult(it.message ?: "Could not update user.") }
@@ -870,6 +917,7 @@ class InventoryViewModel(
         onResult: (String?) -> Unit,
     ) {
         val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        val staff = _activeStoreUser.value ?: return onResult("Enter your staff PIN before creating items.")
         findBarcodeConflict(item.barcode)?.let { conflict ->
             return onResult("Barcode ${item.barcode} is already assigned to ${conflict.name} (${conflict.itemCode}).")
         }
@@ -880,6 +928,9 @@ class InventoryViewModel(
                 item = item,
                 bestBeforeDate = bestBeforeDate,
                 dateReceived = effectiveDateReceived,
+                staffName = staff.name,
+                staffUserId = staff.id,
+                staffRole = staff.role,
             )
                 .onSuccess { eventChannel.send("${item.name} added."); onResult(null) }
                 .onFailure { onResult(it.message) }
@@ -1193,9 +1244,21 @@ class InventoryViewModel(
         val clinicId = _selectedClinicId.value ?: return
         val preview = importPreview.value ?: return
         if (preview.valid.isEmpty() || importBusy.value) return
+        val staff = _activeStoreUser.value
+        if (staff == null) {
+            notifyMessage("Enter your staff PIN before importing inventory.")
+            return
+        }
         viewModelScope.launch {
             importBusy.value = true
-            repo.importCatalog(clinicId, preview.valid, preview.departments)
+            repo.importCatalog(
+                clinicId = clinicId,
+                items = preview.valid,
+                departments = preview.departments,
+                staffName = staff.name,
+                staffUserId = staff.id,
+                staffRole = staff.role,
+            )
                 .onSuccess { summary ->
                     val msg = when {
                         summary.createdCount > 0 && summary.updatedCount > 0 ->

@@ -9,6 +9,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +54,51 @@ class FirestoreRepository(
     private val clinicsRef = db.collection("clinics")
     private val codesRef = db.collection("clinic_codes")
     private val invitesRef = db.collection("clinic_invites")
+    private val functions = FirebaseFunctions.getInstance()
+
+    private suspend fun setStaffPinCredential(clinicId: String, storeUserId: String, pin: String) {
+        functions.getHttpsCallable("setStaffPin").call(
+            mapOf("clinicId" to clinicId, "storeUserId" to storeUserId, "pin" to pin)
+        ).await()
+    }
+
+    suspend fun verifyStaffPin(clinicId: String, pin: String): Result<StoreUser> =
+        guarded(OperationType.GET, "clinics/$clinicId/store_users") {
+            requireUserId()
+            require(pin.length == 6 && pin.all(Char::isDigit)) { "Enter a valid six-digit PIN." }
+            val response = functions.getHttpsCallable("verifyStaffPin").call(
+                mapOf("clinicId" to clinicId, "pin" to pin)
+            ).await().data as? Map<*, *> ?: throw InventoryException("Invalid PIN response from server.")
+            val id = response["storeUserId"] as? String ?: throw InventoryException("Staff profile was not returned.")
+            StoreUser(
+                id = id,
+                name = response["name"] as? String ?: "",
+                role = response["role"] as? String ?: UserRole.STAFF,
+                active = response["active"] as? Boolean ?: false,
+                clinicId = clinicId,
+            )
+        }
+
+    suspend fun migrateLegacyPinCredentials(clinicId: String): Result<Int> =
+        guarded(OperationType.UPDATE, "clinics/$clinicId/store_user_credentials") {
+            requireUserId()
+            val response = functions.getHttpsCallable("migrateLegacyPinCredentials")
+                .call(mapOf("clinicId" to clinicId)).await().data as? Map<*, *>
+            (response?.get("migrated") as? Number)?.toInt() ?: 0
+        }
+
+    suspend fun revokeStaffSession(clinicId: String): Result<Unit> =
+        guarded(OperationType.UPDATE, "staff_sessions/${auth.currentUser?.uid}/clinics/$clinicId") {
+            requireUserId()
+            functions.getHttpsCallable("revokeStaffSession")
+                .call(mapOf("clinicId" to clinicId)).await()
+            Unit
+        }
+
+    private suspend fun revokeStaffUserSessions(clinicId: String, storeUserId: String) {
+        functions.getHttpsCallable("revokeStaffUserSessions")
+            .call(mapOf("clinicId" to clinicId, "storeUserId" to storeUserId)).await()
+    }
     private val alertsRef = db.collection("clinic_alerts")
 
     private fun clinicDoc(clinicId: String) = clinicsRef.document(clinicId)
@@ -227,8 +273,6 @@ class FirestoreRepository(
         val clinicRef = clinicsRef.document()
         val clinicId = clinicRef.id
         val userRef = usersRef(clinicId).document()
-        val pinHash = hashPin(cleanPin)
-
         val batch = db.batch()
         batch.set(
             clinicRef,
@@ -264,7 +308,6 @@ class FirestoreRepository(
             mapOf(
                 "name" to cleanAdmin,
                 "role" to UserRole.ADMIN,
-                "pinHash" to pinHash,
                 "active" to true,
                 "clinicId" to clinicId,
                 "memberUids" to listOf(uid),
@@ -284,6 +327,14 @@ class FirestoreRepository(
             ),
         )
         batch.commit().await()
+        try {
+            setStaffPinCredential(clinicId, userRef.id, cleanPin)
+            verifyStaffPin(clinicId, cleanPin).getOrThrow()
+        } catch (error: Exception) {
+            throw InventoryException(
+                "Clinic was created, but secure Admin PIN setup did not finish. Reopen the clinic and set the Admin PIN again. ${error.message.orEmpty()}"
+            )
+        }
 
         val createdClinic = Clinic(
             id = clinicId,
@@ -296,7 +347,6 @@ class FirestoreRepository(
             id = userRef.id,
             name = cleanAdmin,
             role = UserRole.ADMIN,
-            pinHash = pinHash,
             active = true,
             clinicId = clinicId,
             memberUids = listOf(uid),
@@ -924,14 +974,6 @@ class FirestoreRepository(
         require(role == UserRole.ADMIN || role == UserRole.STAFF) { "Invalid role." }
         require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
 
-        val pinHash = hashPin(cleanPin)
-        val existingUsers = usersRef(clinicId).get().await()
-            .toObjects(StoreUser::class.java)
-        val duplicate = existingUsers.firstOrNull { it.active && it.pinHash == pinHash }
-        if (duplicate != null) {
-            throw InventoryException("That PIN is already assigned to ${duplicate.name}.")
-        }
-
         val allMembers = clinicMembers(clinicId)
         val storeUserMembers = if (role == UserRole.ADMIN) {
             clinicAdminUids(clinicId, allMembers)
@@ -947,7 +989,6 @@ class FirestoreRepository(
             mapOf(
                 "name" to cleanName,
                 "role" to role,
-                "pinHash" to pinHash,
                 "active" to true,
                 "clinicId" to clinicId,
                 "memberUids" to storeUserMembers,
@@ -976,12 +1017,18 @@ class FirestoreRepository(
             ),
         )
         batch.commit().await()
+        try {
+            setStaffPinCredential(clinicId, ref.id, cleanPin)
+        } catch (error: Exception) {
+            runCatching { ref.delete().await() }
+            runCatching { invitesRef.document(inviteCode).delete().await() }
+            throw error
+        }
 
         StoreUser(
             id = ref.id,
             name = cleanName,
             role = role,
-            pinHash = pinHash,
             active = true,
             clinicId = clinicId,
             memberUids = storeUserMembers,
@@ -1059,24 +1106,24 @@ class FirestoreRepository(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
 
-        if (!newPin.isNullOrBlank()) {
-            val cleanPin = newPin.trim()
-            require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
-            val pinHash = hashPin(cleanPin)
-            val existingUsers = usersRef(clinicId).get().await()
-                .toObjects(StoreUser::class.java)
-            val clash = existingUsers.firstOrNull { it.active && it.id != userId && it.pinHash == pinHash }
-            if (clash != null) {
-                throw InventoryException("That PIN is already assigned to ${clash.name}.")
-            }
-            updates["pinHash"] = pinHash
+        val cleanNewPin = newPin?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanNewPin != null) {
+            require(cleanNewPin.length == 6 && cleanNewPin.all(Char::isDigit)) { "PIN must be 6 digits." }
         }
 
         val inviteExists = inviteCode.isNotBlank() &&
             runCatching { invitesRef.document(inviteCode).get().await().exists() }.getOrDefault(false)
 
         val targetSnap = usersRef(clinicId).document(userId).get().await()
+        require(targetSnap.exists()) { "Staff profile not found." }
+        if (active && targetSnap.getBoolean("active") != true && cleanNewPin == null) {
+            throw InventoryException("Assign a new PIN before reactivating this staff profile.")
+        }
         val revokedUid = targetSnap.getString("acceptedByUid").orEmpty()
+        if (!active || role != targetSnap.getString("role")) {
+            revokeStaffUserSessions(clinicId, userId)
+        }
+        if (cleanNewPin != null) setStaffPinCredential(clinicId, userId, cleanNewPin)
         val allMembers = clinicMembers(clinicId)
         val scopedMembers = when {
             role == UserRole.ADMIN -> clinicAdminUids(clinicId, allMembers)
@@ -1323,6 +1370,9 @@ class FirestoreRepository(
         item: InventoryItem,
         bestBeforeDate: String = "",
         dateReceived: String = LocalDate.now().toString(),
+        staffName: String,
+        staffUserId: String,
+        staffRole: String,
     ): Result<Unit> =
         guarded(OperationType.CREATE, "clinics/$clinicId/inventory_items/${docIdFor(item.itemCode)}") {
             val members = clinicMembers(clinicId)
@@ -1375,8 +1425,8 @@ class FirestoreRepository(
                         "itemId" to itemId, "itemCode" to normalizedItem.itemCode.take(128),
                         "itemName" to normalizedItem.name.take(200), "type" to TxType.IN,
                         "auditOperationId" to openingTxRef.id,
-                        "quantity" to initialQty, "staffName" to "Opening balance",
-                        "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "Initial stock",
+                        "quantity" to initialQty, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                        "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "wardOrSupplier" to "Initial stock",
                         "clinicId" to clinicId, "memberUids" to members,
                         "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance at item creation",
                     ))
@@ -1396,8 +1446,8 @@ class FirestoreRepository(
                     "quantityChanged" to initialQty,
                     "oldValues" to emptyMap<String, Any>(),
                     "newValues" to mapOf("name" to normalizedItem.name, "unitOfMeasure" to normalizedItem.unitOfMeasure),
-                    "actorFirebaseUid" to requireUserId(), "staffName" to authenticatedActorName().take(100),
-                    "staffUserId" to "", "staffRole" to "",
+                    "actorFirebaseUid" to requireUserId(), "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20),
                     "reason" to "Item created", "clinicId" to clinicId, "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
                 ))
@@ -1581,11 +1631,13 @@ class FirestoreRepository(
         clinicId: String,
         items: List<InventoryItem>,
         departments: List<ImportedStoreRecord>,
+        staffName: String,
+        staffUserId: String,
+        staffRole: String,
     ): Result<CatalogImportSummary> =
         guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items") {
             val members = clinicMembers(clinicId)
             val actorUid = requireUserId()
-            val actorName = authenticatedActorName().take(100)
 
             // 1. Upsert merged supply stores (ignoring blank contact fields).
             val canonicalByKey = mutableMapOf<String, Pair<String, String>>()
@@ -1694,8 +1746,8 @@ class FirestoreRepository(
                                 "itemId" to itemId, "itemCode" to item.itemCode.take(128),
                                 "itemName" to item.name.take(200), "type" to TxType.IN,
                                 "auditOperationId" to txDocRef.id,
-                                "quantity" to initialQty, "staffName" to "CSV Import",
-                                "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
+                                "quantity" to initialQty, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                                "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "wardOrSupplier" to "CSV Import",
                                 "clinicId" to clinicId, "memberUids" to members,
                                 "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance imported from CSV",
                             ))
@@ -1717,8 +1769,8 @@ class FirestoreRepository(
                                 "unitOfMeasure" to item.unitOfMeasure,
                                 "supplyDepartmentName" to item.supplyDepartmentName,
                             ),
-                            "actorFirebaseUid" to actorUid, "staffName" to "CSV Import",
-                            "staffUserId" to "", "staffRole" to "", "reason" to "New item imported from CSV",
+                            "actorFirebaseUid" to actorUid, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                            "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "reason" to "New item imported from CSV",
                             "clinicId" to clinicId, "memberUids" to members,
                             "timestamp" to FieldValue.serverTimestamp(),
                         ))
@@ -1777,8 +1829,8 @@ class FirestoreRepository(
                                 "itemStockBefore" to existingStock, "itemStockAfter" to existingStock,
                                 "quantityChanged" to 0,
                                 "oldValues" to oldValues, "newValues" to newValues,
-                                "actorFirebaseUid" to actorUid, "staffName" to actorName,
-                                "staffUserId" to "", "staffRole" to "",
+                                "actorFirebaseUid" to actorUid, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                                "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20),
                                 "reason" to "Supply store updated via CSV import",
                                 "clinicId" to clinicId, "memberUids" to members,
                                 "timestamp" to FieldValue.serverTimestamp(),

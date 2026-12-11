@@ -5,6 +5,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Server-issued staff sessions are never readable or writable by client SDKs.
+    match /staff_sessions/{uid}/clinics/{clinicId} {
+      allow read, write: if false;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -37,6 +42,17 @@ service cloud.firestore {
     function isClinicAdmin(clinicId) {
       return isClinicMember(clinicId)
         && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'ADMIN';
+    }
+
+    function hasValidStaffSession(clinicId, staffUserId, staffRole) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId))
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.clinicId == clinicId
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.staffUserId == staffUserId
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.staffRole == staffRole
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.expiresAt is timestamp
+        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)/clinics/$(clinicId)).data.expiresAt > request.time;
     }
 
     function isValidClinic(data) {
@@ -92,18 +108,18 @@ service cloud.firestore {
     }
 
     function isValidStoreUser(data, clinicId) {
-      return data.keys().hasAll([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+      return !('pinHash' in data)
+        && data.keys().hasAll([
+          'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'inviteCode', 'inviteStatus', 'acceptedByUid',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.role in ['ADMIN', 'STAFF']
-        && data.pinHash is string && data.pinHash.size() == 64
         && data.active is bool
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
@@ -225,9 +241,14 @@ service cloud.firestore {
         && data.staffUserId is string && data.staffUserId.size() <= 128
         && data.staffRole in ['ADMIN', 'STAFF', '']
         && (
-          (data.staffUserId == '' && (data.staffRole in ['STAFF', ''] || isClinicAdmin(clinicId))) ||
+          (
+            data.staffUserId == '' &&
+            data.operation in ['ITEM_UPDATED'] &&
+            (data.staffRole in ['STAFF', ''] || isClinicAdmin(clinicId))
+          ) ||
           (
             data.staffUserId != '' &&
+            hasValidStaffSession(clinicId, data.staffUserId, data.staffRole) &&
             exists(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)) &&
             (
               get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid ||
@@ -525,7 +546,7 @@ service cloud.firestore {
             (
               isClinicAdmin(clinicId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'role', 'pinHash', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
+                'name', 'role', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
               ])
             ) ||
             (
@@ -535,7 +556,6 @@ service cloud.firestore {
               incoming().acceptedByUid == request.auth.uid &&
               incoming().name == existing().name &&
               incoming().role == existing().role &&
-              incoming().pinHash == existing().pinHash &&
               incoming().active == existing().active &&
               incoming().inviteCode == existing().inviteCode &&
               incoming().memberUids.hasAll(existing().memberUids) &&
@@ -548,6 +568,11 @@ service cloud.firestore {
             )
           );
         allow delete: if isClinicAdmin(clinicId) && isValidId(userId);
+      }
+
+      // PIN credential documents are server-only; Admin SDK callable functions bypass these rules.
+      match /store_user_credentials/{credentialId} {
+        allow read, write: if false;
       }
 
       match /inventory_items/{itemId} {
