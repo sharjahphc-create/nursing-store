@@ -15,8 +15,8 @@ Branch: `security/phase-1-pin-auth` (not merged, tested, or deployed).
 - Rate limit: five attempts per Google UID/clinic per 15 minutes, then a 15-minute lockout.
 - Android PIN entry now uses asynchronous server verification; new PINs are set server-side.
 - Rules reject client-written `pinHash` and deny client access to `store_user_credentials`.
-- App Check enforcement and Auth custom claims are deferred. Existing audit rules bind staff identity to Google UID and staff profile.
-- Branch tests/builds have not yet run.
+- Stock audit events with a staff identity require a server-issued PIN session (8-hour expiry); lock, clinic switch, PIN reset, disable, and role change revoke it. One active session per Google UID/clinic. App Check is deferred.
+- Branch Functions tests, Android build/unit tests, and Firestore emulator tests have not yet run.
 
 ## 4. Rollout Gates
 1. Review and test branch; deploy Functions.
