@@ -80,21 +80,31 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   });
   await assertSucceeds(batchA.commit());
 
-  await assertSucceeds(
-    dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("8901234500012").set({
-      itemCode: "8901234500012",
-      name: "20G IV Cannula",
-      category: "Consumables",
-      unitOfMeasure: "Pieces",
-      currentStock: 100,
-      reorderLevel: 20,
-      batchNumber: "A1",
-      expiryDate: "2028-01-01",
-      clinicId: CLINIC_A,
-      memberUids: [ADMIN_A],
-      lastUpdated: now,
-    })
-  );
+  const openingSeed = dbA.batch();
+  openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("8901234500012"), {
+    itemCode: "8901234500012",
+    name: "20G IV Cannula",
+    category: "Consumables",
+    unitOfMeasure: "Pieces",
+    currentStock: 100,
+    batchRevision: 0,
+    lastStockOperationId: "seed-audit-1",
+    reorderLevel: 20,
+    batchNumber: "A1",
+    expiryDate: "2028-01-01",
+    clinicId: CLINIC_A,
+    memberUids: [ADMIN_A],
+    lastUpdated: now,
+  });
+  openingSeed.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("seed-audit-1"), {
+    operationId: "seed-audit-1", operation: "OPENING_BALANCE",
+    itemId: "8901234500012", itemCode: "8901234500012", itemName: "20G IV Cannula",
+    batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
+    oldValues: {}, newValues: {}, actorFirebaseUid: ADMIN_A, staffName: "Admin",
+    staffUserId: "", staffRole: "ADMIN", reason: "Test opening balance",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A], timestamp: now,
+  });
+  await assertSucceeds(openingSeed.commit());
 
   await assertFails(dbB.collection("clinics").doc(CLINIC_A).get());
   await assertFails(
@@ -293,44 +303,39 @@ test("Clinic A Admin CSV batch import (create + re-import update) succeeds; outs
   const dbB = testEnv.authenticatedContext(ADMIN_B).firestore();
   const importTime = new Date(Date.now() - 1000);
 
-  // Import 25 items in chunks of 10 (mirroring FirestoreRepository.importItems)
+  // Import new items in chunks. Every item creation is paired with its audit event.
   for (let start = 0; start < 25; start += 10) {
     const batch = dbA.batch();
     for (let i = start; i < Math.min(start + 10, 25); i++) {
       const code = `SKU-00${i}`;
+      const opId = `csv-import-${i}`;
+      const qty = i === 0 ? 0 : i * 5;
       batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc(code), {
-        itemCode: code,
-        name: `Nursing Item ${i}`,
-        category: "Consumables",
-        unitOfMeasure: "Pieces",
-        currentStock: i === 0 ? 0 : i * 5,
-        reorderLevel: 10,
-        batchNumber: `B-${i}`,
-        expiryDate: "2028-12-20",
-        clinicId: CLINIC_A,
-        memberUids: [ADMIN_A],
-        lastUpdated: importTime,
+        itemCode: code, name: `Nursing Item ${i}`, category: "Consumables",
+        unitOfMeasure: "Pieces", currentStock: qty, batchRevision: 0,
+        lastStockOperationId: opId, reorderLevel: 10, batchNumber: `B-${i}`,
+        expiryDate: "2028-12-20", clinicId: CLINIC_A, memberUids: [ADMIN_A], lastUpdated: importTime,
+      });
+      batch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc(opId), {
+        operationId: opId, operation: "CSV_IMPORT", itemId: code, itemCode: code,
+        itemName: `Nursing Item ${i}`, batchMovements: [], itemStockBefore: 0,
+        itemStockAfter: qty, quantityChanged: qty, oldValues: {}, newValues: {},
+        actorFirebaseUid: ADMIN_A, staffName: "CSV Import", staffUserId: "",
+        staffRole: "", reason: "Test CSV import", clinicId: CLINIC_A,
+        memberUids: [ADMIN_A], timestamp: importTime,
       });
     }
     await assertSucceeds(batch.commit());
   }
 
-  // Re-import existing item as Admin (including itemCode formatting update on same docId)
-  const updateBatch = dbA.batch();
-  updateBatch.set(dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("SKU-000"), {
-    itemCode: "SKU-000",
-    name: "Nursing Item 0 Updated",
-    category: "PPE",
-    unitOfMeasure: "Boxes",
-    currentStock: 0,
-    reorderLevel: 5,
-    batchNumber: "",
-    expiryDate: "2028-12-31",
-    clinicId: CLINIC_A,
-    memberUids: [ADMIN_A],
-    lastUpdated: new Date(Date.now() - 500),
-  });
-  await assertSucceeds(updateBatch.commit());
+  // Re-importing an existing item without an explicit stock operation is rejected.
+  await assertFails(
+    dbA.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("SKU-000").update({
+      name: "Nursing Item 0 Updated",
+      currentStock: 0,
+      lastUpdated: new Date(Date.now() - 500),
+    })
+  );
 
   // Outsider (Admin B) cannot import into Clinic A
   await assertFails(
