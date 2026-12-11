@@ -113,6 +113,8 @@ data class InventoryItem(
     val category: String = "Consumables",
     val unitOfMeasure: String = "Pieces",
     val currentStock: Int = 0,
+    /** Incremented atomically with every stock/batch movement to detect stale batch snapshots. */
+    val batchRevision: Long = 0L,
     val reorderLevel: Int = 0,
     val batchNumber: String = "",
     val mfgDate: String = "", // YYYY-MM-DD, blank when not applicable
