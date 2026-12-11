@@ -11,6 +11,7 @@ const db = getFirestore(undefined, FIRESTORE_DATABASE_ID);
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000;
+const STAFF_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 function requireAuth(request) {
@@ -34,6 +35,10 @@ async function getMembership(clinicId, uid) {
     throw new HttpsError("permission-denied", "You are not an active member of this clinic.");
   }
   return { ref, role: snap.get("role") };
+}
+
+function staffSessionRef(uid, clinicId) {
+  return db.doc(`staff_sessions/${uid}/clinics/${clinicId}`);
 }
 
 function attemptDocId(uid, clinicId) {
@@ -142,8 +147,16 @@ exports.verifyStaffPin = onCall({ maxInstances: 20 }, async (request) => {
   if (matches.length === 0) {
     throw new HttpsError("permission-denied", "PIN not recognized.");
   }
-  await resetAttempts(attemptRef);
   const user = matches[0].data();
+  await staffSessionRef(uid, clinicId).set({
+    uid,
+    clinicId,
+    staffUserId: matches[0].id,
+    staffRole: user.role,
+    verifiedAt: FieldValue.serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + STAFF_SESSION_TTL_MS),
+  });
+  await resetAttempts(attemptRef);
   return {
     storeUserId: matches[0].id,
     name: user.name,
@@ -182,6 +195,10 @@ exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
       throw new HttpsError("not-found", "Staff profile not found.");
     }
 
+    const memberUids = (targetUser.get("memberUids") || []).filter((memberUid) => typeof memberUid === "string");
+    const sessionRefs = memberUids.map((memberUid) => staffSessionRef(memberUid, clinicId));
+    const sessionSnaps = await Promise.all(sessionRefs.map((ref) => tx.get(ref)));
+
     const otherUsers = users.docs.filter((doc) => doc.id !== storeUserId);
     const credentialSnaps = await Promise.all(otherUsers.map((doc) =>
       tx.get(db.doc(`clinics/${clinicId}/store_user_credentials/${doc.id}`))
@@ -201,6 +218,48 @@ exports.setStaffPin = onCall({ maxInstances: 20 }, async (request) => {
 
     tx.set(credentialRef, credential);
     tx.update(userRef, { pinHash: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+    sessionSnaps.forEach((session, index) => {
+      if (session.exists && session.get("staffUserId") === storeUserId) {
+        tx.delete(sessionRefs[index]);
+      }
+    });
+  });
+  return { success: true };
+});
+
+exports.revokeStaffSession = onCall({ maxInstances: 20 }, async (request) => {
+  const uid = requireAuth(request);
+  const clinicId = requireClinicId(request.data && request.data.clinicId);
+  await staffSessionRef(uid, clinicId).delete();
+  return { success: true };
+});
+
+exports.revokeStaffUserSessions = onCall({ maxInstances: 20 }, async (request) => {
+  const uid = requireAuth(request);
+  const clinicId = requireClinicId(request.data && request.data.clinicId);
+  const storeUserId = request.data && request.data.storeUserId;
+  if (typeof storeUserId !== "string" || !SAFE_ID.test(storeUserId)) {
+    throw new HttpsError("invalid-argument", "Invalid staff profile.");
+  }
+  const membership = await getMembership(clinicId, uid);
+  if (membership.role !== "ADMIN") throw new HttpsError("permission-denied", "Only a clinic Admin can revoke staff sessions.");
+  const userRef = db.doc(`clinics/${clinicId}/store_users/${storeUserId}`);
+  await db.runTransaction(async (tx) => {
+    const [freshMembership, user] = await Promise.all([tx.get(membership.ref), tx.get(userRef)]);
+    if (!freshMembership.exists || freshMembership.get("role") !== "ADMIN") {
+      throw new HttpsError("permission-denied", "Only an active clinic Admin can revoke staff sessions.");
+    }
+    if (!user.exists || !Array.isArray(user.get("memberUids")) || !user.get("memberUids").includes(uid)) {
+      throw new HttpsError("not-found", "Staff profile not found.");
+    }
+    const memberUids = user.get("memberUids").filter((memberUid) => typeof memberUid === "string");
+    const sessionRefs = memberUids.map((memberUid) => staffSessionRef(memberUid, clinicId));
+    const sessions = await Promise.all(sessionRefs.map((ref) => tx.get(ref)));
+    sessions.forEach((session, index) => {
+      if (session.exists && session.get("staffUserId") === storeUserId) {
+        tx.delete(sessionRefs[index]);
+      }
+    });
   });
   return { success: true };
 });
