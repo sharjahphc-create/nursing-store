@@ -79,12 +79,13 @@ async function resetAttempts(ref) {
   }, { merge: true });
 }
 
-async function eligibleUsers(clinicId, uid) {
+async function eligibleUsers(clinicId, uid, isClinicAdmin) {
   const snap = await db.collection(`clinics/${clinicId}/store_users`)
     .where("memberUids", "array-contains", uid).get();
   return snap.docs.filter((doc) => {
     const user = doc.data();
     if (user.active !== true) return false;
+    if (isClinicAdmin) return true;
     return user.acceptedByUid === uid ||
       (user.acceptedByUid === "" && user.role === "STAFF");
   });
@@ -129,10 +130,10 @@ exports.verifyStaffPin = onCall({ maxInstances: 20 }, async (request) => {
   const clinicId = requireClinicId(request.data && request.data.clinicId);
   const pin = request.data && request.data.pin;
   if (!isValidPin(pin)) throw new HttpsError("invalid-argument", "Enter a valid six-digit PIN.");
-  await getMembership(clinicId, uid);
+  const membership = await getMembership(clinicId, uid);
   const attemptRef = await consumeAttempt(uid, clinicId);
 
-  const candidates = await eligibleUsers(clinicId, uid);
+  const candidates = await eligibleUsers(clinicId, uid, membership.role === "ADMIN");
   const matches = [];
   for (const doc of candidates) {
     if (await verifyOne(clinicId, doc, pin)) matches.push(doc);
