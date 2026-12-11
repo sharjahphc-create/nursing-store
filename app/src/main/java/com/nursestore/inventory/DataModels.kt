@@ -181,6 +181,7 @@ data class InventoryAuditLog(
     val itemId: String = "",
     val itemCode: String = "",
     val itemName: String = "",
+    val batchIds: List<String> = emptyList(),
     val batchMovements: List<Map<String, Any>> = emptyList(),
     val itemStockBefore: Int = 0,
     val itemStockAfter: Int = 0,
