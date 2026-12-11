@@ -379,6 +379,8 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
       category: "Dressing",
       unitOfMeasure: "Packs",
       currentStock: 12,
+      batchRevision: 0,
+      lastStockOperationId: "legacy-seed",
       reorderLevel: 5,
       batchNumber: "OLD-B1",
       expiryDate: "2024-01-01",
@@ -396,7 +398,17 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
   const disposeBatch = dbNurse.batch();
   disposeBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
     currentStock: 0,
+    batchRevision: 1,
+    lastStockOperationId: "tx_dispose_1",
     lastUpdated: txTime,
+  });
+  disposeBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_dispose_1"), {
+    operationId: "tx_dispose_1", operation: "DISPOSAL", itemId: "EXP-001",
+    itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
+    itemStockBefore: 12, itemStockAfter: 0, quantityChanged: -12, oldValues: {}, newValues: {},
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
+    staffRole: "STAFF", reason: "Expired stock", clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A], timestamp: txTime,
   });
   disposeBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_dispose_1"), {
     itemId: "EXP-001",
@@ -420,9 +432,19 @@ test("Clinic member can record DISPOSED expired depletion and restock new batch;
   const restockBatch = dbNurse.batch();
   restockBatch.update(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("EXP-001"), {
     currentStock: 30,
+    batchRevision: 2,
+    lastStockOperationId: "tx_restock_1",
     batchNumber: "NEW-B2",
     expiryDate: "2029-06-30",
     lastUpdated: restockTime,
+  });
+  restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("tx_restock_1"), {
+    operationId: "tx_restock_1", operation: "STOCK_IN", itemId: "EXP-001",
+    itemCode: "EXP-001", itemName: "Expired Sterile Gauze", batchMovements: [],
+    itemStockBefore: 0, itemStockAfter: 30, quantityChanged: 30, oldValues: {}, newValues: {},
+    actorFirebaseUid: NURSE_A, staffName: "Nurse Sara", staffUserId: "nurse_sara_doc",
+    staffRole: "STAFF", reason: "Restock", clinicId: CLINIC_A,
+    memberUids: [ADMIN_A, NURSE_A], timestamp: restockTime,
   });
   restockBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("stock_transactions").doc("tx_restock_1"), {
     itemId: "EXP-001",
