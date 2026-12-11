@@ -201,6 +201,16 @@ service cloud.firestore {
         && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
         && data.staffUserId is string && data.staffUserId.size() <= 128
         && data.staffRole is string && data.staffRole.size() <= 20
+        && (
+          data.staffUserId == '' ||
+          (
+            exists(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)) &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.acceptedByUid == data.actorFirebaseUid &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.active == true &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.name == data.staffName &&
+            get(/databases/$(database)/documents/clinics/$(clinicId)/store_users/$(data.staffUserId)).data.role == data.staffRole
+          )
+        )
         && data.reason is string && data.reason.size() <= 500
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
