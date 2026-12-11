@@ -178,7 +178,7 @@ fun PinLockScreen(
                 PinPadCard(
                     clinicName = clinic.name,
                     activeUserCount = users.count { it.active },
-                    onSubmitPin = { pin -> vm.unlockWithPin(pin) },
+                    onSubmitPin = { pin, onResult -> vm.verifyPin(pin, onResult) },
                 )
             }
         }
@@ -189,20 +189,24 @@ fun PinLockScreen(
 private fun PinPadCard(
     clinicName: String,
     activeUserCount: Int,
-    onSubmitPin: (String) -> StoreUser?,
+    onSubmitPin: (String, (String?) -> Unit) -> Unit,
 ) {
     var digits by remember { mutableStateOf("") }
+    var verifying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun pushDigit(d: Char) {
-        if (digits.length >= 6) return
+        if (verifying || digits.length >= 6) return
         val next = digits + d
         digits = next
         error = null
         if (next.length == 6) {
-            val matched = onSubmitPin(next)
-            if (matched == null) {
-                error = "PIN not recognized for $clinicName."
+            verifying = true
+            onSubmitPin(next) { err ->
+                verifying = false
+                if (err != null) {
+                    error = err
+                }
                 digits = ""
             }
         }
@@ -228,7 +232,8 @@ private fun PinPadCard(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Enter your 6-digit PIN", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "$clinicName · $activeUserCount active user${if (activeUserCount == 1) "" else "s"}",
+                    if (verifying) "Verifying PIN securely..."
+                    else "$clinicName · $activeUserCount active user${if (activeUserCount == 1) "" else "s"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -247,12 +252,21 @@ private fun PinPadCard(
                 }
             }
 
+            if (verifying) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().testTag("pin_verifying_indicator"),
+                    color = Palette.Scrub,
+                    trackColor = Palette.Rule,
+                )
+            }
+
             error?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Low,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("pin_error_message"),
                 )
             }
 
@@ -272,7 +286,7 @@ private fun PinPadCard(
                                     .weight(1f)
                                     .heightIn(min = 56.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
+                                    .clickable(enabled = !verifying) {
                                         when (key) {
                                             "CLR" -> { digits = ""; error = null }
                                             "DEL" -> {

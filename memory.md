@@ -96,21 +96,20 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, annual demand forecasting, supply-store reorder CSVs, and immutable audit logs synced via Cloud Firestore.
 - **Package name:** `com.nursestore.inventory`
 - **GitHub repo:** `https://github.com/sharjahphc-create/nursing-store`
-- **Status:** Security Phase 1 complete & deployed (`firestore.rules` deployed, 10/10 emulator security tests, 27/27 unit tests, and Android build passing)
+- **Status:** Phase 1 – PIN Authentication Security implemented and verified locally (`6/6` Cloud Functions tests, `11/11` Firestore rules tests, unit tests, and Android build passing; awaiting Git branch commit + Firebase CLI deploy)
 
 ### Screens
-- Auth, Clinic Selector (including All-clinics forecast sheet), PIN Lock, Home, History (including Fast moving tab), Data (including Annual forecast sheet), Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
+- Auth, Clinic Selector (including All-clinics forecast sheet), PIN Lock (server-verified async), Home, History (including Fast moving tab), Data (including Annual forecast sheet), Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
 
 ### Decisions already made
-- Cloud Firestore named database + Google Sign-In (Credential Manager) + clinic PIN lock.
-- Authoritative clinic membership stored at `clinics/{clinicId}/members/{uid}`; clinic discovery uses `user_clinics/{uid}/clinics/{clinicId}` (`clinics` root `list` disabled).
-- `store_users` isolates `ADMIN` and peer `pinHash` values from `STAFF` Google accounts; `inventory_audit_logs` and `stock_transactions` enforce `staffUserId`/`staffRole` parity.
-- True zero-client-hash PIN verification and Auth custom claims require a separate Cloud Functions backend (not part of the Android app alone).
+- Cloud Firestore named database + Google Sign-In (Credential Manager) + server-verified 6-digit clinic PIN lock via Firebase Cloud Functions (`us-central1`).
+- Authoritative clinic membership stored at `clinics/{clinicId}/members/{uid}`; clinic discovery uses `user_clinics/{uid}/clinics/{clinicId}`.
+- `store_users` no longer receives new `pinHash` values; salted `scrypt` PIN hashes live in server-only `store_user_credentials` and lockouts in `pin_rate_limits`.
+- Legacy SHA-256 PINs auto-migrate to `scrypt` on first successful `verifyClinicPin` login.
 
 ### Known issues / to do
-- [ ] Reinstall this updated APK on all clinic devices; have each clinic Admin open their clinics once so multi-clinic `user_clinics` pointers backfill automatically.
-- [ ] Optional future backend step: deploy Cloud Functions for server-side PIN verification and Firebase Auth custom claims.
-- [ ] Minor warning: `Modifier.menuAnchor()` deprecation in `AddEditItemScreen.kt`.
+- [ ] Commit these changes to your `security/phase-1-pin-auth` branch and deploy backend + rules together: `firebase deploy --only functions,firestore:rules`.
+- [ ] Minor pre-existing warnings: `kotlinOptions` deprecation (`app/build.gradle.kts`), `Modifier.menuAnchor()` deprecation (`AddEditItemScreen.kt`), always-true condition (`UsersScreen.kt:744`).
 
 ## 8. Session log
 
@@ -118,5 +117,6 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - 2026-12-10: Added Supply Stores (`supply_departments`), Low-Stock Reorder CSV export, optional `maxQuantity` / `suggestedRequestQty`, Supplier template, and deduplicating import.
 - 2026-12-10: Added **History → Fast moving** tab (7/30/90 days, daily pace, days left) and **Fast-moving usage** CSV export.
 - 2026-12-10: Added **Annual forecast** and **All-clinics annual forecast** (`Combined` + `By-clinic` views + CSV).
-- 2026-12-10: Completed Security Phase 1 updates (`user_clinics` discovery, `store_users` PIN hash isolation, `staffUserId`/`staffRole` audit parity, 10/10 emulator security tests, unit tests, Android build, and deployed `firestore.rules`).
+- 2026-12-10: Completed Security Phase 1 rules isolation (`user_clinics` discovery, `store_users` isolation, `staffUserId`/`staffRole` audit parity, 10/10 emulator tests, deployed `firestore.rules`).
+- 2026-12-11: Completed **Phase 1 – PIN Authentication Security** backend (`functions/`) + Android client migration (`firebase-functions`), removed client `pinHash`/`hashPin()`, added server `scrypt` verification, lockout backoff, and legacy SHA-256 auto-migration (`6/6` Functions tests, `11/11` rules tests, unit tests, and build passing).
 

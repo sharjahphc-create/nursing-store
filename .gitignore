@@ -2,3 +2,5 @@
 .gradle/
 build/
 app/build/
+node_modules/
+functions/node_modules/

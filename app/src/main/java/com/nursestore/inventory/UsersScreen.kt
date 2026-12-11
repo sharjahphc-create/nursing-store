@@ -353,7 +353,6 @@ fun UsersScreen(
         UserPinSheet(
             existing = null,
             isSelf = false,
-            existingUsers = users,
             onDismiss = { showCreateSheet = false },
             onSave = { name, role, pin, _, done ->
                 vm.createStoreUser(name, role, pin) { result ->
@@ -376,7 +375,6 @@ fun UsersScreen(
             existing = target,
             isSelf = activeUser?.id == target.id,
             isLastActiveAdmin = isLastAdmin,
-            existingUsers = users,
             onDismiss = { editingUser = null },
             onRegenerateInvite = { done ->
                 vm.regenerateUserInvite(target) { result ->
@@ -476,7 +474,6 @@ private fun UserPinSheet(
     existing: StoreUser?,
     isSelf: Boolean,
     isLastActiveAdmin: Boolean = false,
-    existingUsers: List<StoreUser>,
     onDismiss: () -> Unit,
     onRegenerateInvite: (((String?) -> Unit) -> Unit)? = null,
     onSave: (name: String, role: String, pin: String, active: Boolean, done: (String?) -> Unit) -> Unit,
@@ -492,14 +489,7 @@ private fun UserPinSheet(
     val pinValid = if (isEdit && pin.isBlank()) true else (pin.length == 6 && pin.all(Char::isDigit))
     val valid = name.isNotBlank() && pinValid && !busy
 
-    fun generateUniquePin(): String {
-        val taken = existingUsers.filter { it.active && it.id != existing?.id }.map { it.pinHash }.toSet()
-        repeat(50) {
-            val candidate = "%06d".format(Random.nextInt(100000, 1000000))
-            if (hashPin(candidate) !in taken) return candidate
-        }
-        return "%06d".format(Random.nextInt(100000, 1000000))
-    }
+    fun generateRandomPin(): String = "%06d".format(Random.nextInt(100000, 1000000))
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -558,7 +548,7 @@ private fun UserPinSheet(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 colors = fieldColors(),
                 trailingIcon = {
-                    IconButton(onClick = { pin = generateUniquePin(); error = null }) {
+                    IconButton(onClick = { pin = generateRandomPin(); error = null }) {
                         Icon(painterResource(R.drawable.ic_casino), contentDescription = "Generate random PIN", tint = Palette.Scrub)
                     }
                 },

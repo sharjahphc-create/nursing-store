@@ -5,7 +5,6 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
@@ -224,7 +223,8 @@ data class StoreUser(
     @DocumentId val id: String = "",
     val name: String = "",
     val role: String = UserRole.STAFF,
-    val pinHash: String = "",
+    val pinSet: Boolean = true,
+    val pinMigrated: Boolean = false,
     val active: Boolean = true,
     val clinicId: String = "",
     val memberUids: List<String> = emptyList(),
@@ -274,12 +274,6 @@ fun supplyDepartmentDocId(name: String): String {
     val normalized = normalizeStoreKey(name)
     if (normalized.isNotEmpty()) return normalized.take(128)
     return docIdFor(name)
-}
-
-/** Deterministic SHA-256 hex digest for 6-digit user PINs / Staff IDs. */
-fun hashPin(pin: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(pin.trim().toByteArray(Charsets.UTF_8))
-    return digest.joinToString("") { "%02x".format(it) }
 }
 
 /**

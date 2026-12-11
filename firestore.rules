@@ -93,17 +93,19 @@ service cloud.firestore {
 
     function isValidStoreUser(data, clinicId) {
       return data.keys().hasAll([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'name', 'role', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'role', 'pinHash', 'active', 'clinicId', 'memberUids',
+          'name', 'role', 'pinHash', 'pinSet', 'pinMigrated', 'active', 'clinicId', 'memberUids',
           'createdByUid', 'inviteCode', 'inviteStatus', 'acceptedByUid',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.role in ['ADMIN', 'STAFF']
-        && data.pinHash is string && data.pinHash.size() == 64
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() == 64))
+        && (!('pinSet' in data) || data.pinSet is bool)
+        && (!('pinMigrated' in data) || data.pinMigrated is bool)
         && data.active is bool
         && data.clinicId == clinicId
         && isBoundedUidList(data.memberUids)
@@ -509,6 +511,7 @@ service cloud.firestore {
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidStoreUser(incoming(), clinicId)
+          && !('pinHash' in incoming())
           && incoming().createdByUid == request.auth.uid
           && request.auth.uid in incoming().memberUids
           && (
@@ -521,11 +524,14 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().clinicId == existing().clinicId
+          && incoming().get('pinHash', '') == existing().get('pinHash', '')
+          && incoming().get('pinSet', false) == existing().get('pinSet', false)
+          && incoming().get('pinMigrated', false) == existing().get('pinMigrated', false)
           && (
             (
               isClinicAdmin(clinicId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'role', 'pinHash', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
+                'name', 'role', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
               ])
             ) ||
             (
@@ -535,7 +541,6 @@ service cloud.firestore {
               incoming().acceptedByUid == request.auth.uid &&
               incoming().name == existing().name &&
               incoming().role == existing().role &&
-              incoming().pinHash == existing().pinHash &&
               incoming().active == existing().active &&
               incoming().inviteCode == existing().inviteCode &&
               incoming().memberUids.hasAll(existing().memberUids) &&
@@ -548,6 +553,15 @@ service cloud.firestore {
             )
           );
         allow delete: if isClinicAdmin(clinicId) && isValidId(userId);
+      }
+
+      // Server-only PIN credential hashes (scrypt) and per-caller rate limit counters.
+      match /store_user_credentials/{userId} {
+        allow read, write: if false;
+      }
+
+      match /pin_rate_limits/{uid} {
+        allow read, write: if false;
       }
 
       match /inventory_items/{itemId} {

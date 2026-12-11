@@ -614,14 +614,19 @@ class InventoryViewModel(
 
     // ---- PIN & Store User Management --------------------------------------------
 
-    fun unlockWithPin(pin: String): StoreUser? {
-        val digest = hashPin(pin)
-        val matched = _storeUsers.value.firstOrNull { it.active && it.pinHash == digest }
-        if (matched != null) {
-            _activeStoreUser.value = matched
-            prefs.edit().putString("staff", matched.name).apply()
+    fun verifyPin(pin: String, onResult: (String?) -> Unit) {
+        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
+        viewModelScope.launch {
+            repo.verifyClinicPin(clinicId, pin)
+                .onSuccess { matched ->
+                    _activeStoreUser.value = matched
+                    prefs.edit().putString("staff", matched.name).apply()
+                    onResult(null)
+                }
+                .onFailure { err ->
+                    onResult(err.message ?: "Could not verify PIN.")
+                }
         }
-        return matched
     }
 
     fun lockSession() {

@@ -59,12 +59,14 @@
     },
     "StoreUser": {
       "title": "StoreUser",
-      "description": "An assigned Admin or Staff member identified by a personal 4-digit PIN and invite status within a clinic.",
+      "description": "An assigned Admin or Staff member profile within a clinic (credentials are separated into store_user_credentials).",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
         "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
         "pinHash": { "type": "string" },
+        "pinSet": { "type": "boolean" },
+        "pinMigrated": { "type": "boolean" },
         "active": { "type": "boolean" },
         "clinicId": { "type": "string" },
         "memberUids": { "type": "array" },
@@ -75,7 +77,37 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "role", "pinHash", "active", "clinicId", "memberUids", "createdByUid", "inviteCode", "inviteStatus", "acceptedByUid", "createdAt", "updatedAt"]
+      "required": ["name", "role", "active", "clinicId", "memberUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StoreUserCredential": {
+      "title": "StoreUserCredential",
+      "description": "Server-only salted scrypt PIN hash for a StoreUser; all client reads and writes are denied.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "pinHash": { "type": "string" },
+        "hashVersion": { "type": "integer" },
+        "failedAttempts": { "type": "integer" },
+        "lockedUntil": { "type": "string", "format": "date-time" },
+        "migratedFromLegacy": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "clinicId", "pinHash", "hashVersion", "updatedAt"]
+    },
+    "PinRateLimit": {
+      "title": "PinRateLimit",
+      "description": "Server-only per-(clinic, uid) PIN failure and lockout tracking.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "consecutiveFailures": { "type": "integer" },
+        "lockedUntil": { "type": "string", "format": "date-time" },
+        "lastFailedAt": { "type": "string", "format": "date-time" },
+        "lastSuccessAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "clinicId", "consecutiveFailures"]
     },
     "InventoryItem": {
       "title": "InventoryItem",
@@ -247,7 +279,15 @@
     },
     "/clinics/{clinicId}/store_users/{userId}": {
       "schema": { "$ref": "#/entities/StoreUser" },
-      "description": "Clinic-scoped Staff and Admin PIN profiles."
+      "description": "Clinic-scoped Staff and Admin profile metadata."
+    },
+    "/clinics/{clinicId}/store_user_credentials/{userId}": {
+      "schema": { "$ref": "#/entities/StoreUserCredential" },
+      "description": "Server-only salted scrypt PIN hashes (all client access denied)."
+    },
+    "/clinics/{clinicId}/pin_rate_limits/{uid}": {
+      "schema": { "$ref": "#/entities/PinRateLimit" },
+      "description": "Server-only PIN verification rate-limit state (all client access denied)."
     },
     "/clinics/{clinicId}/inventory_items/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
