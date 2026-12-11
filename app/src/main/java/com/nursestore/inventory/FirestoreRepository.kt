@@ -1366,6 +1366,9 @@ class FirestoreRepository(
         item: InventoryItem,
         bestBeforeDate: String = "",
         dateReceived: String = LocalDate.now().toString(),
+        staffName: String,
+        staffUserId: String,
+        staffRole: String,
     ): Result<Unit> =
         guarded(OperationType.CREATE, "clinics/$clinicId/inventory_items/${docIdFor(item.itemCode)}") {
             val members = clinicMembers(clinicId)
@@ -1418,8 +1421,8 @@ class FirestoreRepository(
                         "itemId" to itemId, "itemCode" to normalizedItem.itemCode.take(128),
                         "itemName" to normalizedItem.name.take(200), "type" to TxType.IN,
                         "auditOperationId" to openingTxRef.id,
-                        "quantity" to initialQty, "staffName" to "Opening balance",
-                        "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "Initial stock",
+                        "quantity" to initialQty, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                        "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "wardOrSupplier" to "Initial stock",
                         "clinicId" to clinicId, "memberUids" to members,
                         "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance at item creation",
                     ))
@@ -1439,8 +1442,8 @@ class FirestoreRepository(
                     "quantityChanged" to initialQty,
                     "oldValues" to emptyMap<String, Any>(),
                     "newValues" to mapOf("name" to normalizedItem.name, "unitOfMeasure" to normalizedItem.unitOfMeasure),
-                    "actorFirebaseUid" to requireUserId(), "staffName" to authenticatedActorName().take(100),
-                    "staffUserId" to "", "staffRole" to "",
+                    "actorFirebaseUid" to requireUserId(), "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                    "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20),
                     "reason" to "Item created", "clinicId" to clinicId, "memberUids" to members,
                     "timestamp" to FieldValue.serverTimestamp(),
                 ))
@@ -1624,11 +1627,13 @@ class FirestoreRepository(
         clinicId: String,
         items: List<InventoryItem>,
         departments: List<ImportedStoreRecord>,
+        staffName: String,
+        staffUserId: String,
+        staffRole: String,
     ): Result<CatalogImportSummary> =
         guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items") {
             val members = clinicMembers(clinicId)
             val actorUid = requireUserId()
-            val actorName = authenticatedActorName().take(100)
 
             // 1. Upsert merged supply stores (ignoring blank contact fields).
             val canonicalByKey = mutableMapOf<String, Pair<String, String>>()
@@ -1737,8 +1742,8 @@ class FirestoreRepository(
                                 "itemId" to itemId, "itemCode" to item.itemCode.take(128),
                                 "itemName" to item.name.take(200), "type" to TxType.IN,
                                 "auditOperationId" to txDocRef.id,
-                                "quantity" to initialQty, "staffName" to "CSV Import",
-                                "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
+                                "quantity" to initialQty, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                                "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "wardOrSupplier" to "CSV Import",
                                 "clinicId" to clinicId, "memberUids" to members,
                                 "timestamp" to FieldValue.serverTimestamp(), "notes" to "Opening balance imported from CSV",
                             ))
@@ -1760,8 +1765,8 @@ class FirestoreRepository(
                                 "unitOfMeasure" to item.unitOfMeasure,
                                 "supplyDepartmentName" to item.supplyDepartmentName,
                             ),
-                            "actorFirebaseUid" to actorUid, "staffName" to "CSV Import",
-                            "staffUserId" to "", "staffRole" to "", "reason" to "New item imported from CSV",
+                            "actorFirebaseUid" to actorUid, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                            "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20), "reason" to "New item imported from CSV",
                             "clinicId" to clinicId, "memberUids" to members,
                             "timestamp" to FieldValue.serverTimestamp(),
                         ))
@@ -1820,8 +1825,8 @@ class FirestoreRepository(
                                 "itemStockBefore" to existingStock, "itemStockAfter" to existingStock,
                                 "quantityChanged" to 0,
                                 "oldValues" to oldValues, "newValues" to newValues,
-                                "actorFirebaseUid" to actorUid, "staffName" to actorName,
-                                "staffUserId" to "", "staffRole" to "",
+                                "actorFirebaseUid" to actorUid, "staffName" to staffName.trim().ifBlank { "Staff" }.take(100),
+                                "staffUserId" to staffUserId.trim().take(128), "staffRole" to staffRole.trim().take(20),
                                 "reason" to "Supply store updated via CSV import",
                                 "clinicId" to clinicId, "memberUids" to members,
                                 "timestamp" to FieldValue.serverTimestamp(),
