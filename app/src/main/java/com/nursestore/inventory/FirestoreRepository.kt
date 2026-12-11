@@ -317,14 +317,9 @@ class FirestoreRepository(
         try {
             setStaffPinCredential(clinicId, userRef.id, cleanPin)
         } catch (error: Exception) {
-            val cleanup = db.batch()
-            cleanup.delete(userRef)
-            cleanup.delete(membersRef(clinicId).document(uid))
-            cleanup.delete(userClinicsRef(uid).document(clinicId))
-            cleanup.delete(codesRef.document(joinCode))
-            cleanup.delete(clinicRef)
-            runCatching { cleanup.commit().await() }
-            throw error
+            throw InventoryException(
+                "Clinic was created, but secure Admin PIN setup did not finish. Reopen the clinic and set the Admin PIN again. ${error.message.orEmpty()}"
+            )
         }
 
         val createdClinic = Clinic(
