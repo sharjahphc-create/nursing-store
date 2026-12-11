@@ -676,6 +676,14 @@ test("Stock and batch changes require an atomic audit event; audit and batch his
   });
   await assertSucceeds(outBatch.commit());
 
+  // Reusing an old audit ID cannot authorize a second stock movement.
+  const replayBatch = dbNurse.batch();
+  replayBatch.update(itemRef, {
+    currentStock: 170, batchRevision: 2, lastStockOperationId: "out_op_1", lastUpdated: new Date(),
+  });
+  replayBatch.update(batchRef, { quantity: 170, lastOperationId: "out_op_1", lastUpdated: new Date() });
+  await assertFails(replayBatch.commit());
+
   // Direct stock or batch quantity edits without an audit event are rejected.
   await assertFails(itemRef.update({ currentStock: 170, lastUpdated: new Date() }));
   await assertFails(batchRef.update({ quantity: 170, lastUpdated: new Date() }));
