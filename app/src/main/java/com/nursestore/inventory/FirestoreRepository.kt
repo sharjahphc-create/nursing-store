@@ -1373,7 +1373,7 @@ class FirestoreRepository(
             if (matchingExisting != null && existingBatchSnaps[matchingExisting.id]?.exists() == true) {
                 val previousQty = workingBatches.first { it.id == matchingExisting.id }.quantity
                 val updatedQty = (previousQty + quantity).coerceIn(0, 10_000_000)
-                batchMovements += mapOf("batchId" to matchingExisting.id, "batchNumber" to cleanBatchNo, "quantityBefore" to previousQty, "quantityAfter" to updatedQty, "quantityChanged" to quantity, "changeType" to "IN")
+                batchMovements += mapOf("batchId" to matchingExisting.id, "batchNumber" to cleanBatchNo, "batchNumberBefore" to matchingExisting.batchNumber, "batchNumberAfter" to cleanBatchNo, "mfgDateBefore" to matchingExisting.mfgDate, "mfgDateAfter" to cleanMfg.ifBlank { matchingExisting.mfgDate }, "expiryDateBefore" to matchingExisting.effectiveExpiryDate, "expiryDateAfter" to effectiveNewExpiry.ifBlank { matchingExisting.effectiveExpiryDate }, "quantityBefore" to previousQty, "quantityAfter" to updatedQty, "quantityChanged" to quantity, "changeType" to "IN")
                 val targetRef = batchesRef(clinicId).document(matchingExisting.id)
                 t.update(
                     targetRef,
@@ -1653,7 +1653,7 @@ class FirestoreRepository(
                     }
                     if (matchingBatch != null) {
                         val newBatchQty = matchingBatch.quantity + quantity
-                        batchMovements += mapOf("batchId" to matchingBatch.id, "batchNumber" to matchingBatch.batchNumber, "quantityBefore" to matchingBatch.quantity, "quantityAfter" to newBatchQty, "quantityChanged" to quantity, "changeType" to "IN")
+                        batchMovements += mapOf("batchId" to matchingBatch.id, "batchNumber" to matchingBatch.batchNumber, "batchNumberBefore" to matchingBatch.batchNumber, "batchNumberAfter" to matchingBatch.batchNumber, "mfgDateBefore" to matchingBatch.mfgDate, "mfgDateAfter" to newMfg.ifBlank { matchingBatch.mfgDate }, "expiryDateBefore" to matchingBatch.effectiveExpiryDate, "expiryDateAfter" to normalizedExpiry.ifBlank { cleanBb }.ifBlank { matchingBatch.effectiveExpiryDate }, "quantityBefore" to matchingBatch.quantity, "quantityAfter" to newBatchQty, "quantityChanged" to quantity, "changeType" to "IN")
                         t.update(
                             batchesRef(clinicId).document(matchingBatch.id),
                             mapOf(
