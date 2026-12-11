@@ -1316,7 +1316,7 @@ class FirestoreRepository(
         supplier: String = "Smart Scan",
         notes: String = "",
     ): Result<Int> = guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items/$itemId") {
-        require(quantity > 0) { "Quantity must be greater than zero." }
+        require(quantity in 1..10_000_000) { "Quantity must be between 1 and 10,000,000." }
         val uid = requireUserId()
         val members = clinicMembers(clinicId)
         val itemDoc = itemsRef(clinicId).document(itemId)
@@ -1369,6 +1369,9 @@ class FirestoreRepository(
             }
 
             val currentStock = (snap.getLong("currentStock") ?: 0L).toInt()
+            if (currentStock > 10_000_000 - quantity) {
+                throw InventoryException("This receipt would exceed the maximum tracked stock quantity.")
+            }
             val itemCode = (snap.getString("itemCode") ?: "ITEM").take(128)
             val batchMovements = mutableListOf<Map<String, Any>>()
             val existingBarcode = (snap.getString("barcode") ?: "").trim()
@@ -1540,7 +1543,7 @@ class FirestoreRepository(
         require(type == TxType.IN || type == TxType.OUT || type == TxType.DISPOSED) {
             "Unsupported stock movement type."
         }
-        require(quantity > 0) { "Quantity must be greater than zero." }
+        require(quantity in 1..10_000_000) { "Quantity must be between 1 and 10,000,000." }
         val normalizedExpiry = if (type == TxType.IN && newExpiryDate.isNotBlank()) {
             val parsed = CsvHelper.parseExpiryDate(newExpiryDate)
             if (!parsed.valid) {
@@ -1596,6 +1599,9 @@ class FirestoreRepository(
             }
 
             val current = (snap.getLong("currentStock") ?: 0L).toInt()
+            if (type == TxType.IN && current > 10_000_000 - quantity) {
+                throw InventoryException("This receipt would exceed the maximum tracked stock quantity.")
+            }
             val itemCode = (snap.getString("itemCode") ?: "ITEM").take(128)
             val subtractsStock = type == TxType.OUT || type == TxType.DISPOSED
             if (subtractsStock && current < quantity) {
