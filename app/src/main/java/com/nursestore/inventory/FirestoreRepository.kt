@@ -1097,6 +1097,11 @@ class FirestoreRepository(
         val uid = requireUserId()
         val members = clinicMembers(clinicId)
         val itemDoc = itemsRef(clinicId).document(itemId)
+        // Read the batch revision before querying batches. The transaction below verifies
+        // that this snapshot is still current before using the queried batch list.
+        val initialItemSnapshot = itemDoc.get().await()
+        if (!initialItemSnapshot.exists()) throw InventoryException("This item no longer exists.")
+        val observedBatchRevision = initialItemSnapshot.getLong("batchRevision") ?: 0L
         val existingBatches = batchesRef(clinicId)
             .whereArrayContains("memberUids", uid)
             .get()
@@ -1127,6 +1132,10 @@ class FirestoreRepository(
         db.runTransaction { t ->
             val snap = t.get(itemDoc)
             if (!snap.exists()) throw InventoryException("This item no longer exists.")
+            val currentBatchRevision = snap.getLong("batchRevision") ?: 0L
+            if (currentBatchRevision != observedBatchRevision) {
+                throw InventoryException("Stock changed while this batch was being prepared. Refresh the item and try again.")
+            }
             if (snap.getBoolean("discontinued") == true) {
                 throw InventoryException("This item is discontinued. Reactivate it in Edit item before receiving a batch.")
             }
@@ -1212,6 +1221,7 @@ class FirestoreRepository(
 
             val itemUpdates = mutableMapOf<String, Any>(
                 "currentStock" to totalStock,
+                "batchRevision" to (currentBatchRevision + 1L),
                 "memberUids" to members,
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
@@ -1285,6 +1295,11 @@ class FirestoreRepository(
         val uid = requireUserId()
         val members = clinicMembers(clinicId)
         val itemDoc = itemsRef(clinicId).document(itemId)
+        // Capture the revision associated with the batch query. If any stock movement
+        // commits before or during this operation, the transaction must not use stale batches.
+        val initialItemSnapshot = itemDoc.get().await()
+        if (!initialItemSnapshot.exists()) throw InventoryException("This item no longer exists.")
+        val observedBatchRevision = initialItemSnapshot.getLong("batchRevision") ?: 0L
         val trackedBatches = batchesRef(clinicId)
             .whereArrayContains("memberUids", uid)
             .get()
@@ -1307,6 +1322,10 @@ class FirestoreRepository(
         db.runTransaction { t ->
             val snap = t.get(itemDoc)
             if (!snap.exists()) throw InventoryException("This item no longer exists.")
+            val currentBatchRevision = snap.getLong("batchRevision") ?: 0L
+            if (currentBatchRevision != observedBatchRevision) {
+                throw InventoryException("Stock changed while this transaction was being prepared. Refresh the item and try again.")
+            }
             val isDiscontinued = snap.getBoolean("discontinued") == true
             if (isDiscontinued && type == TxType.IN) {
                 throw InventoryException("This item is discontinued. Reactivate it in Edit item before adding new stock.")
@@ -1338,6 +1357,7 @@ class FirestoreRepository(
             var updatedStock = if (subtractsStock) current - quantity else current + quantity
             val changes = mutableMapOf<String, Any>(
                 "currentStock" to updatedStock,
+                "batchRevision" to (currentBatchRevision + 1L),
                 "lastUpdated" to FieldValue.serverTimestamp(),
             )
             var auditBatchNote = ""
@@ -1550,6 +1570,7 @@ class FirestoreRepository(
         "category" to category.trim().ifBlank { "Consumables" }.take(80),
         "unitOfMeasure" to unitOfMeasure.trim().ifBlank { "Pieces" }.take(40),
         "currentStock" to currentStock.coerceIn(0, 10_000_000),
+        "batchRevision" to 0L,
         "reorderLevel" to reorderLevel.coerceIn(0, 10_000_000),
         "batchNumber" to batchNumber.trim().take(80),
         "mfgDate" to mfgDate.trim().take(20),
