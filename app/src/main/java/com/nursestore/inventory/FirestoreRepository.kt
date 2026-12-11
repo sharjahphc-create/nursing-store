@@ -9,6 +9,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +54,38 @@ class FirestoreRepository(
     private val clinicsRef = db.collection("clinics")
     private val codesRef = db.collection("clinic_codes")
     private val invitesRef = db.collection("clinic_invites")
+    private val functions = FirebaseFunctions.getInstance()
+
+    private suspend fun setStaffPinCredential(clinicId: String, storeUserId: String, pin: String) {
+        functions.getHttpsCallable("setStaffPin").call(
+            mapOf("clinicId" to clinicId, "storeUserId" to storeUserId, "pin" to pin)
+        ).await()
+    }
+
+    suspend fun verifyStaffPin(clinicId: String, pin: String): Result<StoreUser> =
+        guarded(OperationType.GET, "clinics/$clinicId/store_users") {
+            requireUserId()
+            require(pin.length == 6 && pin.all(Char::isDigit)) { "Enter a valid six-digit PIN." }
+            val response = functions.getHttpsCallable("verifyStaffPin").call(
+                mapOf("clinicId" to clinicId, "pin" to pin)
+            ).await().data as? Map<*, *> ?: throw InventoryException("Invalid PIN response from server.")
+            val id = response["storeUserId"] as? String ?: throw InventoryException("Staff profile was not returned.")
+            StoreUser(
+                id = id,
+                name = response["name"] as? String ?: "",
+                role = response["role"] as? String ?: UserRole.STAFF,
+                active = response["active"] as? Boolean ?: false,
+                clinicId = clinicId,
+            )
+        }
+
+    suspend fun migrateLegacyPinCredentials(clinicId: String): Result<Int> =
+        guarded(OperationType.UPDATE, "clinics/$clinicId/store_user_credentials") {
+            requireUserId()
+            val response = functions.getHttpsCallable("migrateLegacyPinCredentials")
+                .call(mapOf("clinicId" to clinicId)).await().data as? Map<*, *>
+            (response?.get("migrated") as? Number)?.toInt() ?: 0
+        }
     private val alertsRef = db.collection("clinic_alerts")
 
     private fun clinicDoc(clinicId: String) = clinicsRef.document(clinicId)
@@ -227,8 +260,6 @@ class FirestoreRepository(
         val clinicRef = clinicsRef.document()
         val clinicId = clinicRef.id
         val userRef = usersRef(clinicId).document()
-        val pinHash = hashPin(cleanPin)
-
         val batch = db.batch()
         batch.set(
             clinicRef,
@@ -264,7 +295,6 @@ class FirestoreRepository(
             mapOf(
                 "name" to cleanAdmin,
                 "role" to UserRole.ADMIN,
-                "pinHash" to pinHash,
                 "active" to true,
                 "clinicId" to clinicId,
                 "memberUids" to listOf(uid),
@@ -284,6 +314,7 @@ class FirestoreRepository(
             ),
         )
         batch.commit().await()
+        setStaffPinCredential(clinicId, userRef.id, cleanPin)
 
         val createdClinic = Clinic(
             id = clinicId,
@@ -296,7 +327,6 @@ class FirestoreRepository(
             id = userRef.id,
             name = cleanAdmin,
             role = UserRole.ADMIN,
-            pinHash = pinHash,
             active = true,
             clinicId = clinicId,
             memberUids = listOf(uid),
@@ -924,14 +954,6 @@ class FirestoreRepository(
         require(role == UserRole.ADMIN || role == UserRole.STAFF) { "Invalid role." }
         require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
 
-        val pinHash = hashPin(cleanPin)
-        val existingUsers = usersRef(clinicId).get().await()
-            .toObjects(StoreUser::class.java)
-        val duplicate = existingUsers.firstOrNull { it.active && it.pinHash == pinHash }
-        if (duplicate != null) {
-            throw InventoryException("That PIN is already assigned to ${duplicate.name}.")
-        }
-
         val allMembers = clinicMembers(clinicId)
         val storeUserMembers = if (role == UserRole.ADMIN) {
             clinicAdminUids(clinicId, allMembers)
@@ -947,7 +969,6 @@ class FirestoreRepository(
             mapOf(
                 "name" to cleanName,
                 "role" to role,
-                "pinHash" to pinHash,
                 "active" to true,
                 "clinicId" to clinicId,
                 "memberUids" to storeUserMembers,
@@ -976,12 +997,18 @@ class FirestoreRepository(
             ),
         )
         batch.commit().await()
+        try {
+            setStaffPinCredential(clinicId, ref.id, cleanPin)
+        } catch (error: Exception) {
+            runCatching { ref.delete().await() }
+            runCatching { invitesRef.document(inviteCode).delete().await() }
+            throw error
+        }
 
         StoreUser(
             id = ref.id,
             name = cleanName,
             role = role,
-            pinHash = pinHash,
             active = true,
             clinicId = clinicId,
             memberUids = storeUserMembers,
@@ -1059,17 +1086,9 @@ class FirestoreRepository(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
 
-        if (!newPin.isNullOrBlank()) {
-            val cleanPin = newPin.trim()
-            require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
-            val pinHash = hashPin(cleanPin)
-            val existingUsers = usersRef(clinicId).get().await()
-                .toObjects(StoreUser::class.java)
-            val clash = existingUsers.firstOrNull { it.active && it.id != userId && it.pinHash == pinHash }
-            if (clash != null) {
-                throw InventoryException("That PIN is already assigned to ${clash.name}.")
-            }
-            updates["pinHash"] = pinHash
+        val cleanNewPin = newPin?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanNewPin != null) {
+            require(cleanNewPin.length == 6 && cleanNewPin.all(Char::isDigit)) { "PIN must be 6 digits." }
         }
 
         val inviteExists = inviteCode.isNotBlank() &&
@@ -1077,6 +1096,7 @@ class FirestoreRepository(
 
         val targetSnap = usersRef(clinicId).document(userId).get().await()
         val revokedUid = targetSnap.getString("acceptedByUid").orEmpty()
+        if (cleanNewPin != null) setStaffPinCredential(clinicId, userId, cleanNewPin)
         val allMembers = clinicMembers(clinicId)
         val scopedMembers = when {
             role == UserRole.ADMIN -> clinicAdminUids(clinicId, allMembers)
