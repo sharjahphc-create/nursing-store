@@ -101,8 +101,14 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
                                 .ifBlank { movement["batchId"]?.toString().orEmpty() }
                             val before = movement["quantityBefore"]?.toString().orEmpty()
                             val after = movement["quantityAfter"]?.toString().orEmpty()
+                            val expiryBefore = movement["expiryDateBefore"]?.toString().orEmpty()
+                            val expiryAfter = movement["expiryDateAfter"]?.toString().orEmpty()
                             Text("Batch $batchLabel · $before → $after",
                                 style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                            if (expiryBefore != expiryAfter && (expiryBefore.isNotBlank() || expiryAfter.isNotBlank())) {
+                                Text("Expiry $expiryBefore → $expiryAfter",
+                                    style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
+                            }
                         }
                         if (audit.batchMovements.size > 4) {
                             Text("and ${audit.batchMovements.size - 4} more batch changes",
