@@ -123,19 +123,23 @@ async function verifyOne(clinicId, userDoc, pin) {
   if (typeof oldHash !== "string" || oldHash.length !== 64 ||
       !safeEqualHex(legacySha256(pin), oldHash.toLowerCase())) return false;
   const upgraded = await hashPin(pin);
-  await db.runTransaction(async (tx) => {
+  return db.runTransaction(async (tx) => {
     const [freshUser, freshCredential] = await Promise.all([
       tx.get(userDoc.ref), tx.get(credentialRef),
     ]);
-    if (freshCredential.exists) return;
+    if (freshCredential.exists) {
+      // A concurrent Admin PIN reset or migration may have populated this document.
+      // Re-check the winning credential instead of accepting the stale legacy hash.
+      return verifyCredential(pin, freshCredential.data());
+    }
     if (!freshUser.exists || freshUser.get("pinHash") !== oldHash || freshUser.get("active") !== true) {
-      throw new HttpsError("aborted", "Staff PIN changed. Please try again.");
+      return false;
     }
     // Keep the legacy profile hash during the compatibility window so older APKs
     // continue to work. The Admin-confirmed migration later removes it from the profile.
     tx.set(credentialRef, upgraded);
+    return true;
   });
-  return true;
 }
 
 exports.verifyStaffPin = onCall({ maxInstances: 20 }, async (request) => {
