@@ -1096,26 +1096,67 @@ class FirestoreRepository(
     ): Result<Unit> =
         guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/$itemId") {
             val members = clinicMembers(clinicId)
-            itemsRef(clinicId).document(itemId).update(
-                mapOf(
+            val actorUid = requireUserId()
+            val itemRef = itemsRef(clinicId).document(itemId)
+            val auditLog = auditRef(clinicId).document()
+            db.runTransaction { t ->
+                val before = t.get(itemRef)
+                if (!before.exists()) throw InventoryException("This item no longer exists.")
+                t.update(itemRef, mapOf(
                     "discontinued" to discontinued,
                     "memberUids" to members,
                     "lastUpdated" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+                ))
+                t.set(auditLog, mapOf(
+                    "operationId" to auditLog.id, "operation" to "ITEM_UPDATED",
+                    "itemId" to itemId, "itemCode" to before.getString("itemCode").orEmpty(),
+                    "itemName" to before.getString("name").orEmpty(), "batchMovements" to emptyList<Map<String, Any>>(),
+                    "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
+                    "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
+                    "quantityChanged" to 0,
+                    "oldValues" to mapOf("discontinued" to (before.getBoolean("discontinued") ?: false)),
+                    "newValues" to mapOf("discontinued" to discontinued),
+                    "actorFirebaseUid" to actorUid, "staffName" to "Authenticated user",
+                    "staffUserId" to "", "staffRole" to "", "reason" to "Discontinued status changed",
+                    "clinicId" to clinicId, "memberUids" to members,
+                    "timestamp" to FieldValue.serverTimestamp(),
+                ))
+                Unit
+            }.await()
             Unit
         }
 
     suspend fun updateItemBarcode(clinicId: String, itemId: String, barcode: String): Result<Unit> =
         guarded(OperationType.UPDATE, "clinics/$clinicId/inventory_items/$itemId") {
             val members = clinicMembers(clinicId)
-            itemsRef(clinicId).document(itemId).update(
-                mapOf(
-                    "barcode" to barcode.trim().take(128),
+            val actorUid = requireUserId()
+            val cleanBarcode = barcode.trim().take(128)
+            val itemRef = itemsRef(clinicId).document(itemId)
+            val auditLog = auditRef(clinicId).document()
+            db.runTransaction { t ->
+                val before = t.get(itemRef)
+                if (!before.exists()) throw InventoryException("This item no longer exists.")
+                t.update(itemRef, mapOf(
+                    "barcode" to cleanBarcode,
                     "memberUids" to members,
                     "lastUpdated" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+                ))
+                t.set(auditLog, mapOf(
+                    "operationId" to auditLog.id, "operation" to "ITEM_UPDATED",
+                    "itemId" to itemId, "itemCode" to before.getString("itemCode").orEmpty(),
+                    "itemName" to before.getString("name").orEmpty(), "batchMovements" to emptyList<Map<String, Any>>(),
+                    "itemStockBefore" to (before.getLong("currentStock") ?: 0L).toInt(),
+                    "itemStockAfter" to (before.getLong("currentStock") ?: 0L).toInt(),
+                    "quantityChanged" to 0,
+                    "oldValues" to mapOf("barcode" to before.getString("barcode").orEmpty()),
+                    "newValues" to mapOf("barcode" to cleanBarcode),
+                    "actorFirebaseUid" to actorUid, "staffName" to "Authenticated user",
+                    "staffUserId" to "", "staffRole" to "", "reason" to "Product barcode updated",
+                    "clinicId" to clinicId, "memberUids" to members,
+                    "timestamp" to FieldValue.serverTimestamp(),
+                ))
+                Unit
+            }.await()
             Unit
         }
 
