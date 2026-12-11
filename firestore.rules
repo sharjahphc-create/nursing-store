@@ -537,8 +537,8 @@ service cloud.firestore {
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.itemId == incoming().itemId &&
              getAfter(/databases/$(database)/documents/clinics/$(clinicId)/inventory_audit_logs/$(incoming().lastOperationId)).data.actorFirebaseUid == request.auth.uid)
           );
-        // Preserve batch history; retire stock through disposal or an audited adjustment.
-        allow delete: if false;
+        // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
+        allow delete: if isSignedIn() && isValidId(batchId) && isClinicAdmin(clinicId);
       }
 
       match /inventory_audit_logs/{auditId} {
@@ -568,8 +568,9 @@ service cloud.firestore {
           && isValidId(txId)
           && isValidStockTransaction(incoming(), clinicId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
-        // Stock movement history is append-only; never rewrite or remove a completed movement.
-        allow delete: if false;
+        // Admin deletion remains available for the existing clinic-destruction cleanup workflow.
+        // Detailed inventory_audit_logs remain immutable and preserve the audit record.
+        allow delete: if isSignedIn() && isValidId(txId) && isClinicAdmin(clinicId);
       }
     }
   }
