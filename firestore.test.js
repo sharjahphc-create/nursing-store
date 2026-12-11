@@ -539,26 +539,27 @@ test("Items support separate itemCode and editable product barcode while remaini
   const dbNurse = testEnv.authenticatedContext(NURSE_A).firestore();
   const t1 = new Date(Date.now() - 1000);
 
-  // Staff can create a new item with both Central Store itemCode and product barcode
-  await assertSucceeds(
-    dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001").set({
-      itemCode: "CS-IV-001",
-      barcode: "8901234500012",
-      name: "20G IV Cannula",
-      category: "Consumables",
-      unitOfMeasure: "Pieces",
-      currentStock: 100,
-      reorderLevel: 20,
-      batchNumber: "B1",
-      expiryDate: "2028-12-20",
-      clinicId: CLINIC_A,
-      memberUids: [ADMIN_A, NURSE_A],
-      lastUpdated: t1,
-    })
-  );
+  // Staff can create a new item only together with its opening-balance audit event.
+  const createItemBatch = dbNurse.batch();
+  createItemBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-IV-001"), {
+    itemCode: "CS-IV-001", barcode: "8901234500012", name: "20G IV Cannula",
+    category: "Consumables", unitOfMeasure: "Pieces", currentStock: 100,
+    batchRevision: 0, lastStockOperationId: "create-cs-iv-001",
+    reorderLevel: 20, batchNumber: "B1", expiryDate: "2028-12-20",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], lastUpdated: t1,
+  });
+  createItemBatch.set(dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_audit_logs").doc("create-cs-iv-001"), {
+    operationId: "create-cs-iv-001", operation: "OPENING_BALANCE",
+    itemId: "CS-IV-001", itemCode: "CS-IV-001", itemName: "20G IV Cannula",
+    batchMovements: [], itemStockBefore: 0, itemStockAfter: 100, quantityChanged: 100,
+    oldValues: {}, newValues: {}, actorFirebaseUid: NURSE_A, staffName: "Nurse",
+    staffUserId: "", staffRole: "STAFF", reason: "Opening stock",
+    clinicId: CLINIC_A, memberUids: [ADMIN_A, NURSE_A], timestamp: t1,
+  });
+  await assertSucceeds(createItemBatch.commit());
 
-  // Staff can still update stock on a legacy item that has no barcode field
-  await assertSucceeds(
+  // A direct stock change without a matching atomic audit event is rejected.
+  await assertFails(
     dbNurse.collection("clinics").doc(CLINIC_A).collection("inventory_items").doc("CS-LEGACY-1").update({
       currentStock: 45,
       lastUpdated: t1,
