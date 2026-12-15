@@ -1,1 +1,2 @@
-Read @./HANDOVER.md before doing anything. Don't rewrite existing code unless asked. Tell me which files you'll change first. After finishing any task, update HANDOVER.md (done, next, decisions, bugs) in under 300 words.
+Read @./HANDOVER.md before doing anything. It is the single source of truth: project state, how to work with the owner, and what must not change.
+Follow its rules. When you finish a task, update HANDOVER.md and give the complete updated file.

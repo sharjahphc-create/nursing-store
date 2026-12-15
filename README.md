@@ -1,93 +1,71 @@
 # Nursing Store
 
-A real-time stock in/out app for a hospital or clinic nursing store. Nurses scan a barcode,
-record stock out or in, and every phone sees the new balance immediately.
+Clinic medical supply inventory app for nurses and admins. Tracks stock by batch and expiry (FEFO), scans products, forecasts demand, and keeps an audit log. Data syncs in real time through Cloud Firestore.
 
-Kotlin, Jetpack Compose (Material 3), Firebase Cloud Firestore, CameraX with ML Kit barcode
-scanning, CSV import and export through the Storage Access Framework.
+Kotlin · Jetpack Compose (Material 3) · Firebase Auth + Cloud Firestore · CameraX + ML Kit
 
-## What it does
+For project status, decisions and working rules, read [HANDOVER.md](HANDOVER.md).
 
-- **Stock**: live list with search, barcode lookup, quick **+ IN** / **− OUT** buttons, and a
-  summary that doubles as a filter (all, low stock, expiring within 30 days).
-- **Scan**: QR, EAN-13, UPC-A, Code 128 and DataMatrix. A known code opens the stock sheet; an
-  unknown code offers to register a new item with the code pre-filled. GS1 DataMatrix values are
-  matched on their GTIN.
-- **Stock movement**: one Firestore transaction checks stock, updates it and writes the audit
-  record. Two nurses taking the last box at the same moment cannot both succeed.
-- **History**: real-time log grouped by day, filtered by IN / OUT.
-- **Data**: export the stock list and the movement log, import a CSV with a preview that lists
-  skipped rows, download a sample template.
+## Features
 
-Stock changes need a connection (Firestore transactions are server-side by design, which is what
-keeps counts correct). Browsing, searching and scanning lookups work offline from the local cache.
+- **Sign-in and clinics**: Google Sign-In, multiple clinics, staff invites, and a 6-digit clinic PIN lock. Roles: Clinic Admin and Staff.
+- **Stock**: items with multiple batches, FEFO ordering, expiry and low-stock alerts.
+- **Scanning**: barcode scanner, plus a Smart Product Scanner that reads dates and product text from a photo.
+- **Stock movements**: Firestore transactions keep counts correct; every change writes an audit record.
+- **History**: movement log, with a Fast moving tab (7/30/90 days, daily pace, days left).
+- **Forecasting**: annual forecast per clinic, and a combined or by-clinic forecast across all clinics.
+- **Data**: CSV import with preview (multi-batch, past-expiry warnings), and CSV export for stock, low-stock reorder, fast-moving usage and forecasts.
+
+## CSV import
+
+Required columns: `itemCode`, `name`, `supplyDepartment`. Common alternative headings are accepted (for example `qty` for `currentStock`). The in-app template shows the exact format:
+
+```
+itemCode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,batchNumber,expiryDate,discontinued,supplyDepartment
+```
+
+Dates are `YYYY-MM-DD`. Repeating an `itemCode` on several rows adds one batch per row. Re-importing never overwrites stock of items that already exist.
 
 ## Project layout
 
 ```
 app/src/main/java/com/nursestore/inventory/
-  DataModels.kt              Firestore models, expiry and GTIN helpers
-  FirestoreRepository.kt     listeners, atomic transactions, batch import
-  CsvHelper.kt               RFC 4180 parser, validation, export builders
-  InventoryViewModel.kt      StateFlow state for all screens
-  BarcodeScannerScreen.kt    CameraX preview, ML Kit analyzer, reticle, torch
-  HomeScreen.kt  TransactionBottomSheet.kt  HistoryScreen.kt
-  AddEditItemScreen.kt  DataScreen.kt  MainActivity.kt  Theme.kt  Components.kt
-.github/workflows/build.yml  CI that builds the APK
-firestore.rules              suggested security rules
+  FirestoreRepository.kt   Firestore listeners, transactions, catalog import
+  CsvHelper.kt             CSV parsing, validation and export builders
+  InventoryViewModel.kt    State for the main screens
+  DataModels.kt            Data models and helpers
+  *Screen.kt, *Sheet.kt    Compose screens (Home, History, Data, Users, PIN lock, ...)
+  AnnualForecast.kt, FastMovingAnalytics.kt   Forecast and usage calculations
+  smartscan/               Smart Product Scanner (camera, OCR, date and product matching)
+app/src/test/              Unit tests
+firestore.rules            Firestore security rules (deployed)
+firestore.test.js          Rules tests (Firebase emulator)
+functions/                 UNUSED Cloud Functions PIN code (needs paid Blaze plan)
+.github/workflows/android.yml   Builds the APK
 ```
 
 ## Setup
 
-1. **Firebase**: create a project, add an Android app with package `com.nursestore.inventory`,
-   download `google-services.json` and put it in `app/`. Create a Firestore database.
-2. **Rules**: paste `firestore.rules` into Firestore > Rules. These rules validate data but do not
-   identify users. Before real clinical use, add Firebase Authentication (and App Check) and change
-   `if true` on reads to `if request.auth != null`.
-3. **Open in Android Studio** (Koala or newer, JDK 17) and run.
-4. **Sample data**: on a fresh database the Stock tab shows **Load sample items**, which writes five
-   nursing items (cannula, gloves, saline, gauze, thermometer). Gloves are deliberately below
-   their reorder level and gauze is close to expiry so the alerts are visible.
+1. Create a Firebase project, add an Android app with package `com.nursestore.inventory`, and enable Google sign-in and Cloud Firestore.
+2. Download `google-services.json` and place it in `app/`. For GitHub builds, store its full text as the secret `GOOGLE_SERVICES_JSON`.
+3. Deploy the rules: `firebase deploy --only firestore:rules`.
 
-CSV columns for import:
+## Build the APK with GitHub Actions
 
-```
-itemCode,name,category,unitOfMeasure,currentStock,reorderLevel,batchNumber,expiryDate
-```
+Every push to `main` (or a manual run from the Actions tab) builds a debug APK and runs the unit tests.
 
-Required: `itemCode`, `name`, `currentStock`. Dates are `YYYY-MM-DD`. Comma or semicolon delimiters
-both work. Rows with problems are skipped and listed in the preview; nothing crashes the import.
+1. Add the secret `GOOGLE_SERVICES_JSON` under **Settings > Secrets and variables > Actions**.
+2. Open **Actions > Build APK > latest run** and download `nursing-store-debug-apk`.
+3. Install it on a phone with "install unknown apps" enabled.
 
-## Publish to GitHub
+Commit `debug.keystore` (or `debug.keystore.base64`) to the repo root so each new APK installs over the previous one. Without it the workflow creates a temporary key, and you would have to uninstall the old app first.
+
+Release signing reads its settings from environment variables or a root `release.keystore`. Never commit keystores or passwords.
+
+## Tests
 
 ```bash
-cd nursing-store
-git init -b main
-git add .
-git commit -m "Initial commit: Nursing Store"
-gh repo create nursing-store --private --source=. --push
-# or: git remote add origin git@github.com:<you>/nursing-store.git && git push -u origin main
+./gradlew :app:testDebugUnitTest
+firebase emulators:exec --only firestore --project demo-no-project \
+  "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 node --test firestore.test.js"
 ```
-
-## Build the APK on GitHub Actions
-
-Add these under **Settings > Secrets and variables > Actions**:
-
-| Secret | Required | Value |
-| --- | --- | --- |
-| `GOOGLE_SERVICES_JSON` | yes | Full text of `google-services.json` |
-| `KEYSTORE_BASE64` | for a signed release | `base64 -w0 release.jks` |
-| `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` | for a signed release | Your keystore values |
-
-Every push to `main` builds a debug APK (installable on any phone with "install unknown apps"
-enabled) and uploads it as a workflow artifact. If keystore secrets exist, a signed release APK is
-built too. Pushing a tag such as `v1.0.0` also attaches the APKs to a GitHub Release.
-
-Create a keystore once with:
-
-```bash
-keytool -genkeypair -v -keystore release.jks -alias nursestore -keyalg RSA -keysize 2048 -validity 10000
-```
-
-Local build without Android Studio: `gradle :app:assembleDebug` (Gradle 8.9, JDK 17). To use the
-Gradle wrapper instead, run `gradle wrapper --gradle-version 8.9` once and commit the result.

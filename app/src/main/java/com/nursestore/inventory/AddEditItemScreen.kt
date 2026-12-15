@@ -36,6 +36,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -412,7 +413,7 @@ fun AddEditItemScreen(
                     label = { Text("Category") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(categoryOpen) },
                     colors = fieldColors(),
-                    modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                 )
                 ExposedDropdownMenu(expanded = categoryOpen, onDismissRequest = { categoryOpen = false }) {
                     Categories.all.forEach { c ->
@@ -430,7 +431,7 @@ fun AddEditItemScreen(
                     supportingText = { Text("Used inside the low-stock reorder CSV only.") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(storeOpen) },
                     colors = fieldColors(),
-                    modifier = Modifier.menuAnchor().fillMaxWidth().testTag("supply_store_dropdown"),
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth().testTag("supply_store_dropdown"),
                 )
                 ExposedDropdownMenu(expanded = storeOpen, onDismissRequest = { storeOpen = false }) {
                     DropdownMenuItem(

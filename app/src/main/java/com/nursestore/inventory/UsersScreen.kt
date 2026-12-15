@@ -651,7 +651,8 @@ private fun TransferAdminSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     val selected = orderedCandidates.firstOrNull { it.id == selectedId }
-    val hasOwnDevice = selected != null && selected.acceptedByUid.isNotBlank() && selected.acceptedByUid != currentUid
+    val ownDeviceTarget = selected?.takeIf { it.acceptedByUid.isNotBlank() && it.acceptedByUid != currentUid }
+    val hasOwnDevice = ownDeviceTarget != null
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -741,9 +742,9 @@ private fun TransferAdminSheet(
                     }
                 }
 
-                if (hasOwnDevice && selected != null) {
+                if (ownDeviceTarget != null) {
                     Text(
-                        "Only ${selected.name} will be able to delete $clinicName, manage users, or remove records after transfer. Your previous Admin & Delete rights are revoked immediately.",
+                        "Only ${ownDeviceTarget.name} will be able to delete $clinicName, manage users, or remove records after transfer. Your previous Admin & Delete rights are revoked immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Palette.ScrubDeep,
                         modifier = Modifier
