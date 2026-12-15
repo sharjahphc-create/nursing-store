@@ -1,3 +1,20 @@
 <resources>
     <string name="app_name">Nursing Store</string>
+
+    <!-- Expiry reminders -->
+    <string name="expiry_channel_name">Expiry Reminders</string>
+    <string name="expiry_channel_description">Daily morning summary of expired and soon-to-expire stock batches per clinic.</string>
+    <string name="expiry_reminder_title">Expiry reminders</string>
+    <string name="expiry_reminder_switch_cd">Toggle daily expiry reminders</string>
+    <string name="expiry_reminder_allow_notifications_first">Allow notifications first</string>
+    <string name="expiry_reminder_schedule_hint">Daily, around 8:00 AM</string>
+    <string name="expiry_reminder_window_days">%1$d days</string>
+    <string name="expiry_reminder_window_cd">Remind %1$d days before expiry</string>
+    <string name="expiry_notification_title_with_clinic">%1$s · Expiry reminders</string>
+    <string name="expiry_notification_expired_part">%1$d expired</string>
+    <string name="expiry_notification_combined">%1$s · %2$s</string>
+    <plurals name="expiry_notification_soon_part">
+        <item quantity="one">%1$d expires within %2$d days</item>
+        <item quantity="other">%1$d expire within %2$d days</item>
+    </plurals>
 </resources>

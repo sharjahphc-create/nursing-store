@@ -155,6 +155,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.navigation:navigation-compose:2.8.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Firebase
     implementation(platform("com.google.firebase:firebase-bom:33.3.0"))

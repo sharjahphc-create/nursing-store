@@ -16,5 +16,6 @@ class InventoryApp : Application() {
                 persistentCacheSettings { setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED) }
             )
         }
+        ExpiryReminderScheduler.syncSchedule(this)
     }
 }

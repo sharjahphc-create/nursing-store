@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 object NotificationHelper {
     const val CHANNEL_STOCK_MOVEMENTS = "stock_movements_channel"
     const val CHANNEL_CLINIC_ALERTS = "clinic_alerts_channel"
+    const val CHANNEL_EXPIRY_ALERTS = "expiry_alerts_channel"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -36,8 +37,17 @@ object NotificationHelper {
             description = "Notifies clinic users if an Admin deletes a clinic's inventory database."
         }
 
+        val expiryChannel = NotificationChannel(
+            CHANNEL_EXPIRY_ALERTS,
+            context.getString(R.string.expiry_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.expiry_channel_description)
+        }
+
         manager.createNotificationChannel(stockChannel)
         manager.createNotificationChannel(clinicChannel)
+        manager.createNotificationChannel(expiryChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -106,6 +116,55 @@ object NotificationHelper {
             context = context,
             channelId = CHANNEL_CLINIC_ALERTS,
             notificationId = ("alert_${alert.id}").hashCode(),
+            title = title,
+            body = body,
+        )
+    }
+
+    fun notifyExpiry(
+        context: Context,
+        clinicName: String,
+        soonCount: Int,
+        expiredCount: Int,
+        windowDays: Int,
+    ) {
+        if (soonCount <= 0 && expiredCount <= 0) return
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val cleanClinic = clinicName.trim()
+        val title = if (cleanClinic.isNotEmpty()) {
+            context.getString(R.string.expiry_notification_title_with_clinic, cleanClinic)
+        } else {
+            context.getString(R.string.expiry_reminder_title)
+        }
+
+        val expiredPart = if (expiredCount > 0) {
+            context.getString(R.string.expiry_notification_expired_part, expiredCount)
+        } else {
+            ""
+        }
+        val soonPart = if (soonCount > 0) {
+            context.resources.getQuantityString(
+                R.plurals.expiry_notification_soon_part,
+                soonCount,
+                soonCount,
+                windowDays,
+            )
+        } else {
+            ""
+        }
+        val body = when {
+            expiredPart.isNotEmpty() && soonPart.isNotEmpty() ->
+                context.getString(R.string.expiry_notification_combined, expiredPart, soonPart)
+            expiredPart.isNotEmpty() -> expiredPart
+            else -> soonPart
+        }
+
+        postNotification(
+            context = context,
+            channelId = CHANNEL_EXPIRY_ALERTS,
+            notificationId = ("expiry_${cleanClinic.lowercase()}").hashCode(),
             title = title,
             body = body,
         )

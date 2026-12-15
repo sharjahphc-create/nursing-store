@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +37,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,9 +49,12 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,11 +68,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.ZoneId
@@ -83,8 +96,22 @@ fun ClinicSelectorScreen(
     val syncError by vm.syncError.collectAsStateWithLifecycle()
     val clinicAlerts by vm.clinicAlerts.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var notifEnabled by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    var reminderEnabled by remember { mutableStateOf(ExpiryReminderPrefs.isEnabled(context)) }
+    var reminderWindowDays by remember { mutableIntStateOf(ExpiryReminderPrefs.windowDays(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifEnabled = NotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -199,6 +226,25 @@ fun ClinicSelectorScreen(
                 }
             }
         }
+
+        ExpiryRemindersCard(
+            notificationsAllowed = notifEnabled,
+            enabled = reminderEnabled,
+            windowDays = reminderWindowDays,
+            onEnabledChange = { next ->
+                reminderEnabled = next
+                ExpiryReminderPrefs.setEnabled(context, next)
+                if (next) {
+                    ExpiryReminderScheduler.scheduleDaily(context)
+                } else {
+                    ExpiryReminderScheduler.cancel(context)
+                }
+            },
+            onWindowDaysChange = { days ->
+                reminderWindowDays = days
+                ExpiryReminderPrefs.setWindowDays(context, days)
+            },
+        )
 
         if (clinicAlerts.isNotEmpty()) {
             val fmt = remember { DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm") }
@@ -738,4 +784,117 @@ internal fun DeleteClinicDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExpiryRemindersCard(
+    notificationsAllowed: Boolean,
+    enabled: Boolean,
+    windowDays: Int,
+    onEnabledChange: (Boolean) -> Unit,
+    onWindowDaysChange: (Int) -> Unit,
+) {
+    val switchDescription = stringResource(R.string.expiry_reminder_switch_cd)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 500.dp)
+            .padding(bottom = 12.dp)
+            .testTag("expiry_reminders_card"),
+        shape = RoundedCornerShape(12.dp),
+        color = Palette.Surface,
+        border = BorderStroke(1.dp, Palette.Rule),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.expiry_reminder_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Palette.Ink,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(
+                    checked = enabled,
+                    enabled = notificationsAllowed,
+                    onCheckedChange = onEnabledChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Palette.OnAccent,
+                        checkedTrackColor = Palette.Scrub,
+                        uncheckedThumbColor = Palette.Muted,
+                        uncheckedTrackColor = Palette.Paper,
+                        uncheckedBorderColor = Palette.Rule,
+                        disabledCheckedThumbColor = Palette.OnAccent.copy(alpha = 0.6f),
+                        disabledCheckedTrackColor = Palette.Rule,
+                        disabledUncheckedThumbColor = Palette.Muted.copy(alpha = 0.5f),
+                        disabledUncheckedTrackColor = Palette.Paper,
+                        disabledUncheckedBorderColor = Palette.Rule,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = switchDescription }
+                        .testTag("expiry_reminder_switch"),
+                )
+            }
+
+            if (!notificationsAllowed) {
+                Text(
+                    text = stringResource(R.string.expiry_reminder_allow_notifications_first),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    modifier = Modifier.testTag("expiry_reminder_permission_note"),
+                )
+            } else if (enabled) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    EXPIRY_REMINDER_WINDOWS.forEach { days ->
+                        val selected = windowDays == days
+                        val chipLabel = stringResource(R.string.expiry_reminder_window_days, days)
+                        val chipDesc = stringResource(R.string.expiry_reminder_window_cd, days)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onWindowDaysChange(days) },
+                            label = {
+                                Text(
+                                    text = chipLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Palette.Surface,
+                                labelColor = Palette.Ink,
+                                selectedContainerColor = Palette.ScrubTint,
+                                selectedLabelColor = Palette.ScrubDeep,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = Palette.Rule,
+                                selectedBorderColor = Palette.Scrub,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = chipDesc }
+                                .testTag("expiry_window_${days}d_chip"),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.expiry_reminder_schedule_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    modifier = Modifier.testTag("expiry_reminder_schedule_hint"),
+                )
+            }
+        }
+    }
 }
