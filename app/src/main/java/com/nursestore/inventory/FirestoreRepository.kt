@@ -10,9 +10,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
-import com.google.firebase.functions.functions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -41,12 +38,12 @@ data class CatalogImportSummary(
     val updatedCount: Int = 0,
     val unchangedCount: Int = 0,
     val storesSyncedCount: Int = 0,
+    val batchesCreatedCount: Int = 0,
 )
 
 class FirestoreRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-    private val functions: FirebaseFunctions = Firebase.functions,
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -227,20 +224,89 @@ class FirestoreRepository(
         require(cleanAdmin.isNotEmpty() && cleanAdmin.length <= 80) { "Enter an admin name (1–80 characters)." }
         require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "Admin PIN must be 6 digits." }
 
-        val result = functions
-            .getHttpsCallable("createClinicWithPin")
-            .call(
-                mapOf(
-                    "clinicName" to cleanClinic,
-                    "adminName" to cleanAdmin,
-                    "adminPin" to cleanPin,
-                )
-            )
-            .await()
-        val payload = result.data as? Map<*, *>
-            ?: throw InventoryException("Unexpected response while creating clinic.")
-        val createdClinic = mapToClinic(payload["clinic"] as? Map<*, *>, uid)
-        val createdAdmin = mapToStoreUser(payload["user"] as? Map<*, *>)
+        val joinCode = generateUniqueJoinCode()
+        val clinicRef = clinicsRef.document()
+        val clinicId = clinicRef.id
+        val adminUserRef = usersRef(clinicId).document()
+        val adminPinHash = hashPin(cleanPin)
+        val now = FieldValue.serverTimestamp()
+
+        val batch = db.batch()
+        batch.set(
+            clinicRef,
+            mapOf(
+                "name" to cleanClinic,
+                "joinCode" to joinCode,
+                "ownerUid" to uid,
+                "memberUids" to listOf(uid),
+                "createdAt" to now,
+                "updatedAt" to now,
+            ),
+        )
+        batch.set(
+            codesRef.document(joinCode),
+            mapOf(
+                "clinicId" to clinicId,
+                "clinicName" to cleanClinic,
+                "ownerUid" to uid,
+                "createdAt" to now,
+            ),
+        )
+        batch.set(
+            membersRef(clinicId).document(uid),
+            mapOf(
+                "uid" to uid,
+                "role" to UserRole.ADMIN,
+                "joinCode" to joinCode,
+                "joinedAt" to now,
+            ),
+        )
+        batch.set(
+            userClinicsRef(uid).document(clinicId),
+            mapOf(
+                "clinicId" to clinicId,
+                "joinedAt" to now,
+            ),
+        )
+        batch.set(
+            adminUserRef,
+            mapOf(
+                "name" to cleanAdmin,
+                "role" to UserRole.ADMIN,
+                "pinHash" to adminPinHash,
+                "active" to true,
+                "clinicId" to clinicId,
+                "memberUids" to listOf(uid),
+                "createdByUid" to uid,
+                "inviteCode" to "",
+                "inviteStatus" to InviteStatus.ACCEPTED,
+                "acceptedByUid" to uid,
+                "createdAt" to now,
+                "updatedAt" to now,
+            ),
+        )
+        batch.commit().await()
+
+        val createdClinic = Clinic(
+            id = clinicId,
+            name = cleanClinic,
+            joinCode = joinCode,
+            ownerUid = uid,
+            memberUids = listOf(uid),
+        )
+        val createdAdmin = StoreUser(
+            id = adminUserRef.id,
+            name = cleanAdmin,
+            role = UserRole.ADMIN,
+            pinHash = adminPinHash,
+            active = true,
+            clinicId = clinicId,
+            memberUids = listOf(uid),
+            createdByUid = uid,
+            inviteCode = "",
+            inviteStatus = InviteStatus.ACCEPTED,
+            acceptedByUid = uid,
+        )
         createdClinic to createdAdmin
     }
 
@@ -527,13 +593,6 @@ class FirestoreRepository(
                     addAll(userDocs.map { it.reference })
                     codeRef?.let(::add)
                     addAll(otherMemberRefs)
-                }
-
-                runCatching {
-                    functions
-                        .getHttpsCallable("cleanupClinicCredentials")
-                        .call(mapOf("clinicId" to clinicId))
-                        .await()
                 }
 
                 preCleanupRefs.chunked(8).forEach { chunk ->
@@ -860,7 +919,7 @@ class FirestoreRepository(
         role: String,
         pin: String,
     ): Result<StoreUser> = guarded(OperationType.CREATE, "clinics/$clinicId/store_users") {
-        requireUserId()
+        val uid = requireUserId()
         require(clinicId.isNotBlank()) { "Missing clinic ID." }
         val cleanName = name.trim()
         val cleanPin = pin.trim()
@@ -868,21 +927,76 @@ class FirestoreRepository(
         require(role == UserRole.ADMIN || role == UserRole.STAFF) { "Invalid role." }
         require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
 
-        val result = functions
-            .getHttpsCallable("createStoreUserWithPin")
-            .call(
-                mapOf(
-                    "clinicId" to clinicId,
-                    "clinicName" to clinicName.trim().ifBlank { "Clinic" },
-                    "name" to cleanName,
-                    "role" to role,
-                    "pin" to cleanPin,
-                )
-            )
-            .await()
-        val payload = result.data as? Map<*, *>
-            ?: throw InventoryException("Unexpected response while creating user.")
-        mapToStoreUser(payload["user"] as? Map<*, *>)
+        val newPinHash = hashPin(cleanPin)
+        val existingUsers = usersRef(clinicId).get().await()
+            .toObjects(StoreUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val conflict = existingUsers.firstOrNull {
+            it.active && it.pinHash.equals(newPinHash, ignoreCase = true)
+        }
+        if (conflict != null) {
+            throw InventoryException("That PIN is already assigned to ${conflict.name}.")
+        }
+
+        val allMembers = clinicMembers(clinicId)
+        val storeUserMembers = if (role == UserRole.ADMIN) {
+            clinicAdminUids(clinicId, allMembers)
+        } else {
+            allMembers
+        }
+        val inviteCode = generateUniqueJoinCode()
+        val resolvedClinicName = clinicName.trim().ifBlank { "Clinic" }.take(80)
+        val userRef = usersRef(clinicId).document()
+        val now = FieldValue.serverTimestamp()
+
+        val batch = db.batch()
+        batch.set(
+            userRef,
+            mapOf(
+                "name" to cleanName,
+                "role" to role,
+                "pinHash" to newPinHash,
+                "active" to true,
+                "clinicId" to clinicId,
+                "memberUids" to storeUserMembers,
+                "createdByUid" to uid,
+                "inviteCode" to inviteCode,
+                "inviteStatus" to InviteStatus.PENDING,
+                "acceptedByUid" to "",
+                "createdAt" to now,
+                "updatedAt" to now,
+            ),
+        )
+        batch.set(
+            invitesRef.document(inviteCode),
+            mapOf(
+                "inviteCode" to inviteCode,
+                "clinicId" to clinicId,
+                "clinicName" to resolvedClinicName,
+                "storeUserId" to userRef.id,
+                "staffName" to cleanName,
+                "role" to role,
+                "ownerUid" to uid,
+                "status" to InviteStatus.PENDING,
+                "acceptedByUid" to "",
+                "createdAt" to now,
+                "updatedAt" to now,
+            ),
+        )
+        batch.commit().await()
+
+        StoreUser(
+            id = userRef.id,
+            name = cleanName,
+            role = role,
+            pinHash = newPinHash,
+            active = true,
+            clinicId = clinicId,
+            memberUids = storeUserMembers,
+            createdByUid = uid,
+            inviteCode = inviteCode,
+            inviteStatus = InviteStatus.PENDING,
+            acceptedByUid = "",
+        )
     }
 
     suspend fun regenerateUserInvite(
@@ -939,7 +1053,7 @@ class FirestoreRepository(
         active: Boolean,
         inviteCode: String = "",
     ): Result<Unit> = guarded(OperationType.UPDATE, "clinics/$clinicId/store_users/$userId") {
-        requireUserId()
+        val uid = requireUserId()
         require(clinicId.isNotBlank()) { "Missing clinic ID." }
         require(userId.isNotBlank()) { "Missing user ID." }
         val cleanName = name.trim()
@@ -950,40 +1064,102 @@ class FirestoreRepository(
             require(cleanNewPin.length == 6 && cleanNewPin.all(Char::isDigit)) { "PIN must be 6 digits." }
         }
 
-        val payload = mutableMapOf<String, Any>(
-            "clinicId" to clinicId,
-            "userId" to userId,
+        val allUsers = usersRef(clinicId).get().await()
+            .toObjects(StoreUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val target = allUsers.firstOrNull { it.id == userId }
+            ?: throw InventoryException("User profile no longer exists.")
+
+        val acceptedBy = target.acceptedByUid.trim()
+        if (!active && acceptedBy == uid) {
+            throw InventoryException("You cannot disable the profile linked to your own Admin sign-in.")
+        }
+
+        val otherActiveAdmins = allUsers.count { it.id != userId && it.active && it.role == UserRole.ADMIN }
+        if (target.active && target.role == UserRole.ADMIN && (!active || role != UserRole.ADMIN) && otherActiveAdmins == 0) {
+            throw InventoryException("At least one active Admin is required.")
+        }
+
+        val newPinHash = if (cleanNewPin.isNotEmpty()) {
+            val hash = hashPin(cleanNewPin)
+            val conflict = allUsers.firstOrNull {
+                it.id != userId && it.active && it.pinHash.equals(hash, ignoreCase = true)
+            }
+            if (conflict != null) {
+                throw InventoryException("That PIN is already assigned to ${conflict.name}.")
+            }
+            hash
+        } else {
+            null
+        }
+
+        val allMembers = clinicMembers(clinicId)
+        val adminUids = clinicAdminUids(clinicId, allMembers)
+        val scopedMembers = when {
+            role == UserRole.ADMIN -> adminUids
+            acceptedBy.isNotEmpty() -> (adminUids + acceptedBy).distinct().take(50)
+            else -> allMembers
+        }
+
+        val cleanInviteCode = inviteCode.ifBlank { target.inviteCode }.trim()
+        val inviteExists = cleanInviteCode.length >= 4 &&
+            runCatching { invitesRef.document(cleanInviteCode).get().await().exists() }.getOrDefault(false)
+
+        var shouldRevokeDevice = false
+        if (!active && acceptedBy.isNotEmpty() && acceptedBy != uid) {
+            val clinicSnap = clinicDoc(clinicId).get().await()
+            val ownerUid = clinicSnap.getString("ownerUid").orEmpty()
+            val otherActiveSameUid = allUsers.any {
+                it.id != userId && it.active && it.acceptedByUid.trim() == acceptedBy
+            }
+            if (acceptedBy != ownerUid && !otherActiveSameUid) {
+                shouldRevokeDevice = true
+            }
+        }
+
+        val now = FieldValue.serverTimestamp()
+        val batch = db.batch()
+        val userUpdates = mutableMapOf<String, Any>(
             "name" to cleanName,
             "role" to role,
             "active" to active,
-            "inviteCode" to inviteCode.trim(),
+            "memberUids" to scopedMembers,
+            "updatedAt" to now,
         )
-        if (cleanNewPin.isNotEmpty()) {
-            payload["newPin"] = cleanNewPin
+        if (newPinHash != null) {
+            userUpdates["pinHash"] = newPinHash
+        }
+        batch.update(usersRef(clinicId).document(userId), userUpdates)
+
+        if (inviteExists) {
+            batch.update(
+                invitesRef.document(cleanInviteCode),
+                mapOf(
+                    "staffName" to cleanName,
+                    "role" to role,
+                    "updatedAt" to now,
+                ),
+            )
         }
 
-        functions
-            .getHttpsCallable("updateStoreUserWithPin")
-            .call(payload)
-            .await()
+        if (shouldRevokeDevice) {
+            batch.update(
+                clinicDoc(clinicId),
+                mapOf(
+                    "memberUids" to FieldValue.arrayRemove(acceptedBy),
+                    "updatedAt" to now,
+                ),
+            )
+            if (runCatching { membersRef(clinicId).document(acceptedBy).get().await().exists() }.getOrDefault(false)) {
+                batch.delete(membersRef(clinicId).document(acceptedBy))
+            }
+            if (runCatching { userClinicsRef(acceptedBy).document(clinicId).get().await().exists() }.getOrDefault(false)) {
+                batch.delete(userClinicsRef(acceptedBy).document(clinicId))
+            }
+        }
+
+        batch.commit().await()
         Unit
     }
-
-    suspend fun verifyClinicPin(clinicId: String, pin: String): Result<StoreUser> =
-        guarded(OperationType.GET, "clinics/$clinicId/verify_pin") {
-            requireUserId()
-            require(clinicId.isNotBlank()) { "Missing clinic ID." }
-            val cleanPin = pin.trim()
-            require(cleanPin.length == 6 && cleanPin.all(Char::isDigit)) { "PIN must be 6 digits." }
-
-            val result = functions
-                .getHttpsCallable("verifyClinicPin")
-                .call(mapOf("clinicId" to clinicId, "pin" to cleanPin))
-                .await()
-            val payload = result.data as? Map<*, *>
-                ?: throw InventoryException("Unexpected response from PIN verification.")
-            mapToStoreUser(payload["user"] as? Map<*, *>)
-        }
 
     suspend fun transferClinicAdmin(
         clinicId: String,
@@ -1432,6 +1608,7 @@ class FirestoreRepository(
         clinicId: String,
         items: List<InventoryItem>,
         departments: List<ImportedStoreRecord>,
+        batchesByItemId: Map<String, List<ImportedBatchRecord>> = emptyMap(),
     ): Result<CatalogImportSummary> =
         guarded(OperationType.WRITE, "clinics/$clinicId/inventory_items") {
             val members = clinicMembers(clinicId)
@@ -1504,7 +1681,9 @@ class FirestoreRepository(
             var createdCount = 0
             var updatedCount = 0
             var unchangedCount = 0
+            var batchesCreatedCount = 0
             val seenDocIds = HashSet<String>()
+            val todayIso = LocalDate.now().toString()
 
             items.forEach { rawItem ->
                 val itemId = docIdFor(rawItem.itemCode)
@@ -1520,30 +1699,65 @@ class FirestoreRepository(
                 )
 
                 val itemRef = itemsRef(clinicId).document(itemId)
-                val batchRef = batchesRef(clinicId).document()
                 val txDocRef = txRef(clinicId).document()
                 val auditLogRef = auditRef(clinicId).document(txDocRef.id)
-                val shouldCreateBatch = item.currentStock > 0 || item.batchNumber.isNotBlank() ||
-                    item.expiryDate.isNotBlank() || item.mfgDate.isNotBlank()
 
-                val outcome = db.runTransaction { t ->
+                val groupedBatches = batchesByItemId[itemId].orEmpty().take(100)
+                val batchesToCreate: List<InventoryBatch> = when {
+                    groupedBatches.isNotEmpty() -> groupedBatches.map { record ->
+                        InventoryBatch(
+                            id = batchesRef(clinicId).document().id,
+                            itemId = itemId,
+                            itemCode = item.itemCode,
+                            batchNumber = record.batchNumber.trim().take(80),
+                            mfgDate = item.mfgDate,
+                            expiryDate = record.expiryDate.trim().take(20),
+                            quantity = record.quantity.coerceIn(0, 10_000_000),
+                            dateReceived = todayIso,
+                        )
+                    }
+                    item.currentStock > 0 || item.batchNumber.isNotBlank() ||
+                        item.expiryDate.isNotBlank() || item.mfgDate.isNotBlank() -> listOf(
+                        InventoryBatch(
+                            id = batchesRef(clinicId).document().id,
+                            itemId = itemId,
+                            itemCode = item.itemCode,
+                            batchNumber = item.batchNumber.trim().take(80),
+                            mfgDate = item.mfgDate,
+                            expiryDate = item.expiryDate.trim().take(20),
+                            quantity = item.currentStock.coerceIn(0, 10_000_000),
+                            dateReceived = todayIso,
+                        )
+                    )
+                    else -> emptyList()
+                }
+                val initialQty = if (batchesToCreate.isNotEmpty()) {
+                    batchesToCreate.sumOf { it.quantity.toLong() }.coerceIn(0L, 10_000_000L).toInt()
+                } else {
+                    item.currentStock.coerceIn(0, 10_000_000)
+                }
+                val fefoPrimary = pickFefoSummaryBatch(batchesToCreate)
+                val itemToWrite = item.copy(
+                    currentStock = initialQty,
+                    batchNumber = fefoPrimary?.batchNumber ?: item.batchNumber,
+                    expiryDate = fefoPrimary?.effectiveExpiryDate ?: item.expiryDate,
+                    lastStockOperationId = txDocRef.id,
+                )
+
+                val (outcome, createdBatchesForItem) = db.runTransaction { t ->
                     val existingSnap = t.get(itemRef)
                     if (!existingSnap.exists()) {
-                        t.set(itemRef, item.copy(lastStockOperationId = txDocRef.id).toMap(clinicId, members))
-                        if (shouldCreateBatch) {
-                            val batch = InventoryBatch(
-                                id = batchRef.id, itemId = itemId, itemCode = item.itemCode,
-                                batchNumber = item.batchNumber, mfgDate = item.mfgDate,
-                                expiryDate = item.expiryDate, quantity = item.currentStock.coerceIn(0, 10_000_000),
-                                dateReceived = LocalDate.now().toString(),
+                        t.set(itemRef, itemToWrite.toMap(clinicId, members))
+                        batchesToCreate.forEach { batch ->
+                            t.set(
+                                batchesRef(clinicId).document(batch.id),
+                                batch.toCreateMap(clinicId, members, txDocRef.id),
                             )
-                            t.set(batchRef, batch.toCreateMap(clinicId, members, txDocRef.id))
                         }
-                        val initialQty = item.currentStock.coerceIn(0, 10_000_000)
                         if (initialQty > 0) {
                             t.set(txDocRef, mapOf(
-                                "itemId" to itemId, "itemCode" to item.itemCode.take(128),
-                                "itemName" to item.name.take(200), "type" to TxType.IN,
+                                "itemId" to itemId, "itemCode" to itemToWrite.itemCode.take(128),
+                                "itemName" to itemToWrite.name.take(200), "type" to TxType.IN,
                                 "auditOperationId" to txDocRef.id,
                                 "quantity" to initialQty, "staffName" to "CSV Import",
                                 "staffUserId" to "", "staffRole" to "", "wardOrSupplier" to "CSV Import",
@@ -1553,27 +1767,33 @@ class FirestoreRepository(
                         }
                         t.set(auditLogRef, mapOf(
                             "operationId" to txDocRef.id, "operation" to "CSV_IMPORT",
-                            "itemId" to itemId, "itemCode" to item.itemCode.take(128),
-                            "itemName" to item.name.take(200),
-                            "batchIds" to if (shouldCreateBatch) listOf(batchRef.id) else emptyList<String>(),
-                            "batchMovements" to if (shouldCreateBatch) listOf(mapOf(
-                                "batchId" to batchRef.id, "batchNumber" to item.batchNumber.take(80),
-                                "quantityBefore" to 0, "quantityAfter" to initialQty,
-                                "quantityChanged" to initialQty, "changeType" to "CSV_IMPORT",
-                            )) else emptyList<Map<String, Any>>(),
+                            "itemId" to itemId, "itemCode" to itemToWrite.itemCode.take(128),
+                            "itemName" to itemToWrite.name.take(200),
+                            "batchIds" to batchesToCreate.map { it.id },
+                            "batchMovements" to batchesToCreate.map { batch ->
+                                mapOf(
+                                    "batchId" to batch.id,
+                                    "batchNumber" to batch.batchNumber.take(80),
+                                    "expiryDateAfter" to batch.expiryDate.take(20),
+                                    "quantityBefore" to 0,
+                                    "quantityAfter" to batch.quantity,
+                                    "quantityChanged" to batch.quantity,
+                                    "changeType" to "CSV_IMPORT",
+                                )
+                            },
                             "itemStockBefore" to 0, "itemStockAfter" to initialQty,
                             "quantityChanged" to initialQty, "oldValues" to emptyMap<String, Any>(),
                             "newValues" to mapOf(
-                                "name" to item.name,
-                                "unitOfMeasure" to item.unitOfMeasure,
-                                "supplyDepartmentName" to item.supplyDepartmentName,
+                                "name" to itemToWrite.name,
+                                "unitOfMeasure" to itemToWrite.unitOfMeasure,
+                                "supplyDepartmentName" to itemToWrite.supplyDepartmentName,
                             ),
                             "actorFirebaseUid" to actorUid, "staffName" to "CSV Import",
                             "staffUserId" to "", "staffRole" to "", "reason" to "New item imported from CSV",
                             "clinicId" to clinicId, "memberUids" to members,
                             "timestamp" to FieldValue.serverTimestamp(),
                         ))
-                        1 // created
+                        1 to batchesToCreate.size // created
                     } else {
                         // Existing item: NEVER alter currentStock, batchRevision, or batches.
                         // Safely update only supply store linkage, optional maxQuantity, and blank barcode.
@@ -1614,7 +1834,7 @@ class FirestoreRepository(
                         }
 
                         if (updateFields.isEmpty()) {
-                            0 // unchanged
+                            0 to 0 // unchanged
                         } else {
                             updateFields["memberUids"] = members
                             updateFields["lastUpdated"] = FieldValue.serverTimestamp()
@@ -1634,13 +1854,16 @@ class FirestoreRepository(
                                 "clinicId" to clinicId, "memberUids" to members,
                                 "timestamp" to FieldValue.serverTimestamp(),
                             ))
-                            2 // updated
+                            2 to 0 // updated
                         }
                     }
                 }.await()
 
                 when (outcome) {
-                    1 -> createdCount++
+                    1 -> {
+                        createdCount++
+                        batchesCreatedCount += createdBatchesForItem
+                    }
                     2 -> updatedCount++
                     else -> unchangedCount++
                 }
@@ -1651,6 +1874,7 @@ class FirestoreRepository(
                 updatedCount = updatedCount,
                 unchangedCount = unchangedCount,
                 storesSyncedCount = storesSynced,
+                batchesCreatedCount = batchesCreatedCount,
             )
         }
 
@@ -2272,31 +2496,6 @@ class FirestoreRepository(
         generateSequence(e) { it.cause }.filterIsInstance<IllegalArgumentException>().firstOrNull()?.let {
             return InventoryException(it.message ?: "Invalid input.")
         }
-        generateSequence(e) { it.cause }.filterIsInstance<FirebaseFunctionsException>().firstOrNull()?.let { fnErr ->
-            val msg = fnErr.message?.trim().orEmpty()
-            return when (fnErr.code) {
-                FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> {
-                    val detailsMap = fnErr.details as? Map<*, *>
-                    val retrySec = (detailsMap?.get("retryAfterSeconds") as? Number)?.toInt()
-                    val fallback = if (retrySec != null && retrySec > 0) {
-                        "Too many failed PIN attempts. Wait $retrySec seconds and try again."
-                    } else {
-                        "Too many failed PIN attempts. Wait a moment and try again."
-                    }
-                    InventoryException(msg.ifBlank { fallback })
-                }
-                FirebaseFunctionsException.Code.UNAVAILABLE,
-                FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
-                    InventoryException("No connection. PIN verification requires a live connection.")
-                FirebaseFunctionsException.Code.NOT_FOUND ->
-                    if (msg.isBlank() || msg.equals("NOT_FOUND", ignoreCase = true)) {
-                        InventoryException("PIN verification service is not deployed yet. Deploy Cloud Functions and try again.")
-                    } else {
-                        InventoryException(msg)
-                    }
-                else -> InventoryException(msg.ifBlank { "Security service error. Try again." })
-            }
-        }
         val fs = unwrapFirestoreError(e)
         if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
             return InventoryException("No connection. Stock changes need a live connection so counts stay accurate.")
@@ -2316,41 +2515,6 @@ class FirestoreRepository(
             }
         }
         return InventoryException(e.message ?: "Something went wrong. Try again.")
-    }
-
-    private fun mapToClinic(raw: Map<*, *>?, fallbackOwnerUid: String): Clinic {
-        val m = raw ?: throw InventoryException("Missing clinic details from server.")
-        val memberUids = (m["memberUids"] as? List<*>)
-            ?.mapNotNull { it as? String }
-            .orEmpty()
-        return Clinic(
-            id = (m["id"] as? String).orEmpty(),
-            name = (m["name"] as? String).orEmpty(),
-            joinCode = (m["joinCode"] as? String).orEmpty(),
-            ownerUid = (m["ownerUid"] as? String).orEmpty().ifBlank { fallbackOwnerUid },
-            memberUids = memberUids,
-        )
-    }
-
-    private fun mapToStoreUser(raw: Map<*, *>?): StoreUser {
-        val m = raw ?: throw InventoryException("Missing staff profile from server.")
-        val memberUids = (m["memberUids"] as? List<*>)
-            ?.mapNotNull { it as? String }
-            .orEmpty()
-        return StoreUser(
-            id = (m["id"] as? String).orEmpty(),
-            name = (m["name"] as? String).orEmpty(),
-            role = (m["role"] as? String).orEmpty().ifBlank { UserRole.STAFF },
-            pinSet = (m["pinSet"] as? Boolean) ?: true,
-            pinMigrated = (m["pinMigrated"] as? Boolean) ?: true,
-            active = (m["active"] as? Boolean) ?: true,
-            clinicId = (m["clinicId"] as? String).orEmpty(),
-            memberUids = memberUids,
-            createdByUid = (m["createdByUid"] as? String).orEmpty(),
-            inviteCode = (m["inviteCode"] as? String).orEmpty(),
-            inviteStatus = (m["inviteStatus"] as? String).orEmpty().ifBlank { InviteStatus.ACCEPTED },
-            acceptedByUid = (m["acceptedByUid"] as? String).orEmpty(),
-        )
     }
 
     private fun InventoryItem.toMap(clinicId: String, memberUids: List<String>): Map<String, Any> = mapOf(

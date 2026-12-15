@@ -103,7 +103,7 @@ service cloud.firestore {
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.role in ['ADMIN', 'STAFF']
-        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() == 64))
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[0-9a-fA-F]{64}$')))
         && (!('pinSet' in data) || data.pinSet is bool)
         && (!('pinMigrated' in data) || data.pinMigrated is bool)
         && data.active is bool
@@ -397,10 +397,24 @@ service cloud.firestore {
       allow create, update: if isSignedIn()
         && isValidId(uid)
         && isValidId(clinicId)
-        && (request.auth.uid == uid || isClinicAdmin(clinicId))
-        && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid))
-        && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.uid == uid
-        && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.role in ['ADMIN', 'STAFF']
+        && (
+          (
+            request.auth.uid == uid &&
+            (
+              (
+                exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)) &&
+                get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.uid == uid &&
+                get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.role in ['ADMIN', 'STAFF']
+              ) ||
+              (
+                existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)) &&
+                getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.uid == uid &&
+                getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(uid)).data.role in ['ADMIN', 'STAFF']
+              )
+            )
+          ) ||
+          isClinicAdmin(clinicId)
+        )
         && incoming().keys().hasAll(['clinicId', 'joinedAt'])
         && incoming().keys().hasOnly(['clinicId', 'joinedAt'])
         && incoming().clinicId == clinicId
@@ -511,7 +525,7 @@ service cloud.firestore {
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidStoreUser(incoming(), clinicId)
-          && !('pinHash' in incoming())
+          && ('pinHash' in incoming())
           && incoming().createdByUid == request.auth.uid
           && request.auth.uid in incoming().memberUids
           && (
@@ -524,14 +538,13 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().clinicId == existing().clinicId
-          && incoming().get('pinHash', '') == existing().get('pinHash', '')
           && incoming().get('pinSet', false) == existing().get('pinSet', false)
           && incoming().get('pinMigrated', false) == existing().get('pinMigrated', false)
           && (
             (
               isClinicAdmin(clinicId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'role', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
+                'name', 'role', 'pinHash', 'active', 'inviteCode', 'inviteStatus', 'acceptedByUid', 'memberUids', 'updatedAt'
               ])
             ) ||
             (
@@ -541,6 +554,7 @@ service cloud.firestore {
               incoming().acceptedByUid == request.auth.uid &&
               incoming().name == existing().name &&
               incoming().role == existing().role &&
+              incoming().get('pinHash', '') == existing().get('pinHash', '') &&
               incoming().active == existing().active &&
               incoming().inviteCode == existing().inviteCode &&
               incoming().memberUids.hasAll(existing().memberUids) &&

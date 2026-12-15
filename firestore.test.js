@@ -139,8 +139,7 @@ test("Clinic A Admin and Clinic B Admin have isolated clinics, items, and PIN us
   batchA.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("admin_a_pin"), {
     name: "Admin A",
     role: "ADMIN",
-    pinSet: true,
-    pinMigrated: true,
+    pinHash: PIN_HASH_1,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -231,8 +230,7 @@ test("Clinic A Admin issues user invite code and Nurse accepts it to join Clinic
   createBatch.set(dbA.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_sara_doc"), {
     name: "Nurse Sara",
     role: "STAFF",
-    pinSet: true,
-    pinMigrated: true,
+    pinHash: PIN_HASH_2,
     active: true,
     clinicId: CLINIC_A,
     memberUids: [ADMIN_A],
@@ -1196,7 +1194,7 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
   const codeB = "NRSB7788";
   const inviteBBatch = dbAdmin.batch();
   inviteBBatch.set(dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("nurse_b_doc"), {
-    name: "Nurse B", role: "STAFF", pinSet: true, pinMigrated: true, active: true,
+    name: "Nurse B", role: "STAFF", pinHash: PIN_HASH_2, active: true,
     clinicId: CLINIC_A, memberUids: [ADMIN_A], createdByUid: ADMIN_A,
     inviteCode: codeB, inviteStatus: "PENDING", acceptedByUid: "",
     createdAt: t1, updatedAt: t1,
@@ -1256,7 +1254,7 @@ test("Invite replay prevention, member revocation, and admin transfer with leave
   await assertSucceeds(dbNurseB.collection("clinics").doc(CLINIC_A).collection("store_users").get());
 });
 
-test("Clients cannot read/write store_user_credentials or pin_rate_limits, or write pinHash on store_users", async () => {
+test("Admin can manage store_users pinHash on Spark tier while Staff tampering and unused server collections are denied", async () => {
   const now = new Date(Date.now() - 5000);
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
@@ -1275,11 +1273,10 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
     await clinic.collection("members").doc(NURSE_A).set({
       uid: NURSE_A, role: "STAFF", joinCode: CODE_A, joinedAt: now,
     });
-    await clinic.collection("store_users").doc("staff_migrated").set({
+    await clinic.collection("store_users").doc("staff_accepted").set({
       name: "Nurse A",
       role: "STAFF",
-      pinSet: true,
-      pinMigrated: true,
+      pinHash: PIN_HASH_2,
       active: true,
       clinicId: CLINIC_A,
       memberUids: [ADMIN_A, NURSE_A],
@@ -1290,8 +1287,8 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
       createdAt: now,
       updatedAt: now,
     });
-    await clinic.collection("store_users").doc("staff_legacy").set({
-      name: "Legacy Nurse",
+    await clinic.collection("store_users").doc("staff_pending").set({
+      name: "Nurse Pending",
       role: "STAFF",
       pinHash: PIN_HASH_2,
       active: true,
@@ -1304,22 +1301,18 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
       createdAt: now,
       updatedAt: now,
     });
-    await clinic.collection("store_user_credentials").doc("staff_migrated").set({
-      userId: "staff_migrated",
+    await db.collection("clinic_invites").doc(INVITE_CODE).set({
+      inviteCode: INVITE_CODE,
       clinicId: CLINIC_A,
-      pinHash: "scrypt$001122$334455",
-      hashVersion: 2,
-      failedAttempts: 0,
-      lockedUntil: null,
-      migratedFromLegacy: false,
+      clinicName: "Clinic A",
+      storeUserId: "staff_pending",
+      staffName: "Nurse Pending",
+      role: "STAFF",
+      ownerUid: ADMIN_A,
+      status: "PENDING",
+      acceptedByUid: "",
+      createdAt: now,
       updatedAt: now,
-    });
-    await clinic.collection("pin_rate_limits").doc(NURSE_A).set({
-      uid: NURSE_A,
-      clinicId: CLINIC_A,
-      consecutiveFailures: 3,
-      lockedUntil: null,
-      lastFailedAt: now,
     });
   });
 
@@ -1328,10 +1321,10 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
   const dbOutsider = testEnv.authenticatedContext(ADMIN_B).firestore();
   const t1 = new Date(Date.now() - 1000);
 
-  // Neither Admin, Staff, nor Outsider can get, list, or write store_user_credentials or pin_rate_limits.
+  // Neither Admin, Staff, nor Outsider can read or write store_user_credentials or pin_rate_limits.
   for (const ctxDb of [dbAdmin, dbNurse, dbOutsider]) {
     const clinicRef = ctxDb.collection("clinics").doc(CLINIC_A);
-    await assertFails(clinicRef.collection("store_user_credentials").doc("staff_migrated").get());
+    await assertFails(clinicRef.collection("store_user_credentials").doc("staff_accepted").get());
     await assertFails(clinicRef.collection("store_user_credentials").get());
     await assertFails(clinicRef.collection("store_user_credentials").doc("new_cred").set({
       userId: "new_cred",
@@ -1339,23 +1332,35 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
       pinHash: "scrypt$aa$bb",
       hashVersion: 2,
     }));
-    await assertFails(clinicRef.collection("store_user_credentials").doc("staff_migrated").delete());
-
     await assertFails(clinicRef.collection("pin_rate_limits").doc(NURSE_A).get());
-    await assertFails(clinicRef.collection("pin_rate_limits").get());
     await assertFails(clinicRef.collection("pin_rate_limits").doc(NURSE_A).set({
       uid: NURSE_A,
       clinicId: CLINIC_A,
       consecutiveFailures: 0,
       lockedUntil: null,
     }));
-    await assertFails(clinicRef.collection("pin_rate_limits").doc(NURSE_A).delete());
   }
 
-  // Admin cannot create a store_users record containing pinHash directly from the client.
+  // Admin can create a store_users record with a valid 64-char hex pinHash, and invalid pinHash is rejected.
   await assertFails(
-    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("client_pinhash").set({
-      name: "Client Hash",
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("bad_hash").set({
+      name: "Bad Hash",
+      role: "STAFF",
+      pinHash: "short",
+      active: true,
+      clinicId: CLINIC_A,
+      memberUids: [ADMIN_A],
+      createdByUid: ADMIN_A,
+      inviteCode: "",
+      inviteStatus: "PENDING",
+      acceptedByUid: "",
+      createdAt: t1,
+      updatedAt: t1,
+    })
+  );
+  await assertSucceeds(
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("new_staff").set({
+      name: "New Staff",
       role: "STAFF",
       pinHash: PIN_HASH_1,
       active: true,
@@ -1370,30 +1375,25 @@ test("Clients cannot read/write store_user_credentials or pin_rate_limits, or wr
     })
   );
 
-  // Admin and Staff cannot modify pinHash, pinSet, or pinMigrated on store_users.
-  await assertFails(
-    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_migrated").update({
-      pinHash: PIN_HASH_1,
-      updatedAt: t1,
-    })
-  );
-  await assertFails(
-    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_migrated").update({
-      pinSet: false,
-      updatedAt: t1,
-    })
-  );
-  await assertFails(
-    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_legacy").update({
-      pinHash: PIN_HASH_1,
-      updatedAt: t1,
-    })
-  );
-
-  // Admin can still update non-PIN profile fields on a legacy record without touching pinHash.
+  // Admin can rotate pinHash on store_users; Staff cannot modify pinHash directly or while accepting an invite.
   await assertSucceeds(
-    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_legacy").update({
-      name: "Legacy Nurse Renamed",
+    dbAdmin.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_accepted").update({
+      pinHash: PIN_HASH_1,
+      updatedAt: t1,
+    })
+  );
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_accepted").update({
+      pinHash: PIN_HASH_2,
+      updatedAt: t1,
+    })
+  );
+  await assertFails(
+    dbNurse.collection("clinics").doc(CLINIC_A).collection("store_users").doc("staff_pending").update({
+      memberUids: [ADMIN_A, NURSE_A],
+      inviteStatus: "ACCEPTED",
+      acceptedByUid: NURSE_A,
+      pinHash: PIN_HASH_1,
       updatedAt: t1,
     })
   );

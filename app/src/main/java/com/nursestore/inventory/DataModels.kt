@@ -223,6 +223,7 @@ data class StoreUser(
     @DocumentId val id: String = "",
     val name: String = "",
     val role: String = UserRole.STAFF,
+    val pinHash: String = "",
     val pinSet: Boolean = true,
     val pinMigrated: Boolean = false,
     val active: Boolean = true,
@@ -237,6 +238,12 @@ data class StoreUser(
 ) {
     val isAdminRole: Boolean get() = role == UserRole.ADMIN
     val isPendingInvite: Boolean get() = inviteStatus == InviteStatus.PENDING && inviteCode.isNotBlank()
+}
+
+fun hashPin(pin: String): String {
+    val bytes = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(pin.trim().toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }
 
 enum class ExpiryState { NONE, OK, SOON, EXPIRED }

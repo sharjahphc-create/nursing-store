@@ -232,7 +232,7 @@ private fun PinPadCard(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Enter your 6-digit PIN", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    if (verifying) "Verifying PIN securely..."
+                    if (verifying) "Checking PIN..."
                     else "$clinicName · $activeUserCount active user${if (activeUserCount == 1) "" else "s"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,

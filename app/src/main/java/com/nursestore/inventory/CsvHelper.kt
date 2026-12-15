@@ -1,5 +1,9 @@
 package com.nursestore.inventory
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.YearMonth
@@ -7,6 +11,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class RowError(val line: Int, val message: String)
+
+data class ImportedBatchRecord(
+    val batchNumber: String = "",
+    val expiryDate: String = "",
+    val quantity: Int = 0,
+)
 
 data class ImportedStoreRecord(
     val id: String,
@@ -20,6 +30,7 @@ data class ImportedStoreRecord(
 data class ImportPreview(
     val fileName: String = "",
     val valid: List<InventoryItem> = emptyList(),
+    val batchesByItemId: Map<String, List<ImportedBatchRecord>> = emptyMap(),
     val departments: List<ImportedStoreRecord> = emptyList(),
     val errors: List<RowError> = emptyList(),
     val totalRows: Int = 0,
@@ -27,6 +38,10 @@ data class ImportPreview(
     val datesFormattedCount: Int = 0,
     val emptyStockCount: Int = 0,
     val duplicatesRemovedCount: Int = 0,
+    val totalBatchesCount: Int = 0,
+    val multiBatchItemsCount: Int = 0,
+    val mergedSameBatchRowsCount: Int = 0,
+    val expiredBatchesCount: Int = 0,
     val mergedStoresCount: Int = 0,
     val storeConflicts: List<String> = emptyList(),
     val isSupplierOnlyLayout: Boolean = false,
@@ -424,8 +439,20 @@ object CsvHelper {
     private fun normalizeHeader(raw: String): String =
         raw.removePrefix(BOM).trim().lowercase().replace(Regex("[\\s_\\-]+"), "")
 
+    /** Decodes UTF-8 strictly, falling back to Windows-1252 when Excel CSVs contain bytes like ± (0xB1). */
+    fun decodeCsvBytes(bytes: ByteArray): String {
+        val utf8Decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            utf8Decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, Charset.forName("windows-1252"))
+        }
+    }
+
     /** Never throws: malformed rows are reported in [ImportPreview.errors] and skipped. */
-    fun parseInventory(text: String, fileName: String): ImportPreview {
+    fun parseInventory(text: String, fileName: String, today: LocalDate = LocalDate.now()): ImportPreview {
         val rows = try {
             parseRows(text)
         } catch (_: Exception) {
@@ -460,7 +487,7 @@ object CsvHelper {
         val maxQuantityIdx = colIndex("maxquantity", "maxqty", "maxstock", "maximumquantity", "maximumstock", "maximum", "parlevel", "par")
         val batchIdx = colIndex("batchnumber", "batch", "batchno", "lot", "lotnumber", "lotno")
         val expiryIdx = colIndex("expirydate", "expiry", "exp", "expdate", "expiration", "expirationdate", "validuntil")
-        val discontinuedIdx = colIndex("discontinued", "inactive", "archived")
+        val discontinuedIdx = colIndex("discontinued", "discontinue", "inactive", "archived")
 
         val missing = buildList {
             if (codeIdx == null) add("itemCode")
@@ -489,14 +516,16 @@ object CsvHelper {
         )
 
         val valid = LinkedHashMap<String, InventoryItem>()
+        val batchesByDocId = LinkedHashMap<String, LinkedHashMap<Pair<String, String>, ImportedBatchRecord>>()
         val departmentsByKey = LinkedHashMap<String, ImportedStoreRecord>()
-        val firstSeenBarcode = HashMap<String, Int>()
+        val firstSeenBarcode = HashMap<String, Pair<String, Int>>()
         val errors = mutableListOf<RowError>()
         val conflicts = LinkedHashSet<String>()
         var counted = 0
         var datesFormatted = 0
         var emptyStockDefaults = 0
         var duplicatesRemoved = 0
+        var mergedSameBatchRows = 0
         var storeMentions = 0
 
         dataRows.forEachIndexed { i, r ->
@@ -528,12 +557,17 @@ object CsvHelper {
             val maxQtyRaw = cell(r, maxQuantityIdx)
             val maxQty = parseWholeNumber(maxQtyRaw)
 
+            val batchNo = optionalCell(r, batchIdx, 80)
             val expiryRaw = cell(r, expiryIdx)
             val expiryParsed = parseExpiryDate(expiryRaw, preferDayFirst)
             val discontinuedRaw = cell(r, discontinuedIdx).lowercase()
             val discontinued = discontinuedRaw in setOf("true", "yes", "y", "1", "discontinued", "inactive")
 
             val docId = docIdFor(code)
+            val existingItem = valid[docId]
+            val barcodeConflictRow = if (barcodeKey.isNotEmpty()) {
+                firstSeenBarcode[barcodeKey]?.takeIf { it.first != docId }?.second
+            } else null
 
             val problem = when {
                 code.isEmpty() -> "itemCode is empty"
@@ -549,8 +583,10 @@ object CsvHelper {
                     "maxQuantity ($maxQty) cannot be lower than reorderLevel ($reorder)"
                 !expiryParsed.valid ->
                     "expiryDate '$expiryRaw' could not be recognized as a valid date"
-                docId !in valid && barcodeKey.isNotEmpty() && barcodeKey in firstSeenBarcode ->
-                    "duplicate barcode '$barcode' already used on row ${firstSeenBarcode[barcodeKey]}"
+                barcodeConflictRow != null ->
+                    "duplicate barcode '$barcode' already used on row $barcodeConflictRow"
+                existingItem != null && existingItem.currentStock.toLong() + stock.toLong() > MAX_STOCK ->
+                    "combined currentStock for '$code' exceeds maximum ($MAX_STOCK)"
                 else -> null
             }
 
@@ -597,14 +633,17 @@ object CsvHelper {
                     )
                 }
 
-                if (docId in valid) {
-                    // Automatically remove duplicate itemCode rows (keep the first valid occurrence).
-                    duplicatesRemoved++
-                } else {
-                    if (barcodeKey.isNotEmpty()) firstSeenBarcode[barcodeKey] = lineNo
-                    if (stockIdx != null && stockWasBlank) emptyStockDefaults++
-                    if (expiryParsed.reformatted) datesFormatted++
+                if (barcodeKey.isNotEmpty()) {
+                    firstSeenBarcode.putIfAbsent(barcodeKey, docId to lineNo)
+                }
+                if (stockIdx != null && stockWasBlank) emptyStockDefaults++
+                if (expiryParsed.reformatted) datesFormatted++
 
+                val expiryIso = expiryParsed.isoDate.take(20)
+                val rowQty = stock!!
+                val hasBatchSignal = rowQty > 0 || batchNo.isNotBlank() || expiryIso.isNotBlank()
+
+                if (existingItem == null) {
                     valid[docId] = InventoryItem(
                         id = docId,
                         itemCode = code,
@@ -612,35 +651,114 @@ object CsvHelper {
                         name = name,
                         category = cell(r, categoryIdx).ifEmpty { "Consumables" }.take(80),
                         unitOfMeasure = cell(r, unitIdx).ifEmpty { "Pieces" }.take(40),
-                        currentStock = stock!!,
+                        currentStock = rowQty,
                         reorderLevel = reorder!!,
                         maxQuantity = maxQty!!,
-                        batchNumber = cell(r, batchIdx).take(80),
-                        expiryDate = expiryParsed.isoDate.take(20),
+                        batchNumber = batchNo,
+                        expiryDate = expiryIso,
                         supplyDepartmentId = deptId,
                         supplyDepartmentName = departmentsByKey[storeKey]!!.name,
                         discontinued = discontinued,
+                    )
+                    if (hasBatchSignal) {
+                        val batchMap = batchesByDocId.getOrPut(docId) { LinkedHashMap() }
+                        batchMap[batchNo.lowercase() to expiryIso] = ImportedBatchRecord(
+                            batchNumber = batchNo,
+                            expiryDate = expiryIso,
+                            quantity = rowQty,
+                        )
+                    }
+                } else {
+                    if (hasBatchSignal) {
+                        val batchMap = batchesByDocId.getOrPut(docId) { LinkedHashMap() }
+                        val batchKey = batchNo.lowercase() to expiryIso
+                        val existingBatch = batchMap[batchKey]
+                        if (existingBatch == null) {
+                            batchMap[batchKey] = ImportedBatchRecord(
+                                batchNumber = batchNo,
+                                expiryDate = expiryIso,
+                                quantity = rowQty,
+                            )
+                        } else {
+                            batchMap[batchKey] = existingBatch.copy(
+                                quantity = existingBatch.quantity + rowQty,
+                            )
+                            mergedSameBatchRows++
+                        }
+                    } else {
+                        duplicatesRemoved++
+                    }
+
+                    val mergedReorder = if (existingItem.reorderLevel > 0) existingItem.reorderLevel else reorder!!
+                    val mergedMax = if (existingItem.maxQuantity > 0) {
+                        existingItem.maxQuantity
+                    } else if (maxQty!! >= mergedReorder) {
+                        maxQty
+                    } else {
+                        0
+                    }
+                    valid[docId] = existingItem.copy(
+                        barcode = existingItem.barcode.ifBlank { barcode },
+                        reorderLevel = mergedReorder,
+                        maxQuantity = mergedMax,
+                        currentStock = existingItem.currentStock + rowQty,
+                        discontinued = existingItem.discontinued || discontinued,
                     )
                 }
             }
         }
 
         val canonicalNamesByKey = departmentsByKey.mapValues { it.value.name }
+        val sortedBatchesByItemId = LinkedHashMap<String, List<ImportedBatchRecord>>()
+        var totalBatchesCount = 0
+        var multiBatchItemsCount = 0
+        var expiredBatchesCount = 0
+
         val normalizedItems = valid.values.map { item ->
             val key = normalizeStoreKey(item.supplyDepartmentName)
             val canonical = canonicalNamesByKey[key] ?: item.supplyDepartmentName
-            item.copy(supplyDepartmentName = canonical)
+            val rawBatches = batchesByDocId[item.id]?.values?.toList().orEmpty()
+                .sortedWith(
+                    compareBy<ImportedBatchRecord>(
+                        { it.expiryDate.ifBlank { "9999-12-31" } },
+                        { it.batchNumber.lowercase() },
+                    )
+                )
+            if (rawBatches.isNotEmpty()) {
+                sortedBatchesByItemId[item.id] = rawBatches
+                totalBatchesCount += rawBatches.size
+                if (rawBatches.size > 1) multiBatchItemsCount++
+                rawBatches.forEach { b ->
+                    if (b.expiryDate.isNotBlank()) {
+                        val parsed = runCatching { LocalDate.parse(b.expiryDate) }.getOrNull()
+                        if (parsed != null && parsed.isBefore(today)) expiredBatchesCount++
+                    }
+                }
+            }
+            val fefoPrimary = rawBatches.filter { it.quantity > 0 }.ifEmpty { rawBatches }.firstOrNull()
+            val totalStock = if (rawBatches.isNotEmpty()) rawBatches.sumOf { it.quantity } else item.currentStock
+            item.copy(
+                currentStock = totalStock,
+                batchNumber = fefoPrimary?.batchNumber ?: item.batchNumber,
+                expiryDate = fefoPrimary?.expiryDate ?: item.expiryDate,
+                supplyDepartmentName = canonical,
+            )
         }
 
         return ImportPreview(
             fileName = fileName,
             valid = normalizedItems,
+            batchesByItemId = sortedBatchesByItemId,
             departments = departmentsByKey.values.toList(),
             errors = errors,
             totalRows = counted,
             datesFormattedCount = datesFormatted,
             emptyStockCount = emptyStockDefaults,
             duplicatesRemovedCount = duplicatesRemoved,
+            totalBatchesCount = totalBatchesCount,
+            multiBatchItemsCount = multiBatchItemsCount,
+            mergedSameBatchRowsCount = mergedSameBatchRows,
+            expiredBatchesCount = expiredBatchesCount,
             mergedStoresCount = (storeMentions - departmentsByKey.size).coerceAtLeast(0),
             storeConflicts = conflicts.toList(),
             isSupplierOnlyLayout = isSupplierOnlyLayout,

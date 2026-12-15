@@ -96,19 +96,18 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - **What it does:** Clinic medical supply inventory app for nurses and admins with FEFO batch expiry control, Smart Product Scanning, annual demand forecasting, supply-store reorder CSVs, and immutable audit logs synced via Cloud Firestore.
 - **Package name:** `com.nursestore.inventory`
 - **GitHub repo:** `https://github.com/sharjahphc-create/nursing-store`
-- **Status:** Phase 1 – PIN Authentication Security implemented and verified locally (`6/6` Cloud Functions tests, `11/11` Firestore rules tests, unit tests, and Android build passing; awaiting Git branch commit + Firebase CLI deploy)
+- **Status:** Running 100% on Firebase Spark free tier (no Cloud Functions needed); `firestore.rules` deployed live, `11/11` rules tests, unit tests, and Android build passing.
 
 ### Screens
-- Auth, Clinic Selector (including All-clinics forecast sheet), PIN Lock (server-verified async), Home, History (including Fast moving tab), Data (including Annual forecast sheet), Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
+- Auth, Clinic Selector (including All-clinics forecast sheet), PIN Lock, Home, History (including Fast moving tab), Data (including Annual forecast sheet), Users, Add/Edit Item, Transaction Sheet, Barcode Scanner, Smart Product Scanner, Scan Results.
 
 ### Decisions already made
-- Cloud Firestore named database + Google Sign-In (Credential Manager) + server-verified 6-digit clinic PIN lock via Firebase Cloud Functions (`us-central1`).
+- Cloud Firestore named database + Google Sign-In (Credential Manager) + 6-digit clinic PIN lock checked locally against `store_users.pinHash` (SHA-256) so everything stays on Firebase's free Spark plan.
 - Authoritative clinic membership stored at `clinics/{clinicId}/members/{uid}`; clinic discovery uses `user_clinics/{uid}/clinics/{clinicId}`.
-- `store_users` no longer receives new `pinHash` values; salted `scrypt` PIN hashes live in server-only `store_user_credentials` and lockouts in `pin_rate_limits`.
-- Legacy SHA-256 PINs auto-migrate to `scrypt` on first successful `verifyClinicPin` login.
+- Clinic Admins control `store_users` creation and `pinHash` updates; Staff cannot modify `pinHash` or read Admin/peer profiles.
 
 ### Known issues / to do
-- [ ] Commit these changes to your `security/phase-1-pin-auth` branch and deploy backend + rules together: `firebase deploy --only functions,firestore:rules`.
+- [ ] Test on device: create a new clinic, create/edit staff PINs, accept an invite, and unlock with your 6-digit PIN.
 - [ ] Minor pre-existing warnings: `kotlinOptions` deprecation (`app/build.gradle.kts`), `Modifier.menuAnchor()` deprecation (`AddEditItemScreen.kt`), always-true condition (`UsersScreen.kt:744`).
 
 ## 8. Session log
@@ -118,5 +117,6 @@ When you suggest a UI, explain the design reasoning in one or two lines, and giv
 - 2026-12-10: Added **History → Fast moving** tab (7/30/90 days, daily pace, days left) and **Fast-moving usage** CSV export.
 - 2026-12-10: Added **Annual forecast** and **All-clinics annual forecast** (`Combined` + `By-clinic` views + CSV).
 - 2026-12-10: Completed Security Phase 1 rules isolation (`user_clinics` discovery, `store_users` isolation, `staffUserId`/`staffRole` audit parity, 10/10 emulator tests, deployed `firestore.rules`).
-- 2026-12-11: Completed **Phase 1 – PIN Authentication Security** backend (`functions/`) + Android client migration (`firebase-functions`), removed client `pinHash`/`hashPin()`, added server `scrypt` verification, lockout backoff, and legacy SHA-256 auto-migration (`6/6` Functions tests, `11/11` rules tests, unit tests, and build passing).
+- 2026-12-11: Added Phase 1 Cloud Functions PIN verification (requiring Blaze plan).
+- 2026-12-14: Fixed `user_clinics` rules for fresh installs; switched PIN creation/verification back to Spark free-tier Firestore (`pinHash` in `store_users`, removed Cloud Functions calls), verified `11/11` rules tests + unit tests + build, and deployed updated `firestore.rules` live.
 

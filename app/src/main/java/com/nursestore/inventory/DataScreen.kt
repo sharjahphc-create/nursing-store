@@ -227,7 +227,7 @@ fun DataScreen(vm: InventoryViewModel, padding: PaddingValues) {
 
         Panel("Import") {
             Text(
-                "Choose a supplier list CSV or full inventory CSV. Item code, name, and store location are required; blank max quantity, phone numbers, or contact details are ignored, and duplicate item codes are removed automatically. Existing item stock is never overwritten.",
+                "Choose a supplier list CSV or full inventory CSV. Item code, name, and store location are required; repeated item codes with different expiry dates or lot numbers are grouped into FEFO batches for new items. Existing item stock is never overwritten.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
@@ -372,11 +372,22 @@ private fun PreviewPanel(p: ImportPreview, busy: Boolean, onImport: () -> Unit, 
         if (p.fatal != null) {
             Text(p.fatal, color = Palette.Low)
         } else {
+            val batchSummary = if (p.totalBatchesCount > p.valid.size) {
+                " (${p.totalBatchesCount} expiry/lot batches)"
+            } else ""
             Text(
-                "${p.valid.size} unique item(s) across ${p.departments.size} store(s) ready to import.",
+                "${p.valid.size} unique item(s)$batchSummary across ${p.departments.size} store(s) ready to import.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             val adjustments = buildList {
+                if (p.multiBatchItemsCount > 0) {
+                    val itemLabel = if (p.multiBatchItemsCount == 1) "item" else "items"
+                    add("Grouped ${p.multiBatchItemsCount} $itemLabel with multiple expiry/lot batches")
+                }
+                if (p.mergedSameBatchRowsCount > 0) {
+                    val rowLabel = if (p.mergedSameBatchRowsCount == 1) "row" else "rows"
+                    add("Combined ${p.mergedSameBatchRowsCount} same-expiry $rowLabel")
+                }
                 if (p.duplicatesRemovedCount > 0) {
                     val rowLabel = if (p.duplicatesRemovedCount == 1) "duplicate row" else "duplicate rows"
                     add("Removed ${p.duplicatesRemovedCount} $rowLabel")
@@ -398,6 +409,15 @@ private fun PreviewPanel(p: ImportPreview, busy: Boolean, onImport: () -> Unit, 
                     adjustments.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Ok,
+                )
+            }
+            if (p.expiredBatchesCount > 0) {
+                val batchLabel = if (p.expiredBatchesCount == 1) "batch already has" else "batches already have"
+                Text(
+                    "Note: ${p.expiredBatchesCount} $batchLabel a past expiry date.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Warn,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
             if (p.storeConflicts.isNotEmpty()) {

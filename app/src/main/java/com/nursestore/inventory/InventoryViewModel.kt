@@ -615,18 +615,31 @@ class InventoryViewModel(
     // ---- PIN & Store User Management --------------------------------------------
 
     fun verifyPin(pin: String, onResult: (String?) -> Unit) {
-        val clinicId = _selectedClinicId.value ?: return onResult("No clinic selected.")
-        viewModelScope.launch {
-            repo.verifyClinicPin(clinicId, pin)
-                .onSuccess { matched ->
-                    _activeStoreUser.value = matched
-                    prefs.edit().putString("staff", matched.name).apply()
-                    onResult(null)
-                }
-                .onFailure { err ->
-                    onResult(err.message ?: "Could not verify PIN.")
-                }
+        val clinic = selectedClinic.value ?: return onResult("No clinic selected.")
+        val cleanPin = pin.trim()
+        if (cleanPin.length != 6 || !cleanPin.all(Char::isDigit)) {
+            return onResult("PIN must be 6 digits.")
         }
+        val uid = currentUserId
+        val isAdmin = _isFirebaseAdmin.value
+        val eligible = _storeUsers.value.filter { u ->
+            u.active && (
+                isAdmin ||
+                    u.acceptedByUid == uid ||
+                    (u.acceptedByUid.isBlank() && u.role == UserRole.STAFF)
+                )
+        }
+        if (eligible.isEmpty()) {
+            return onResult("No active PIN profile is available for your account in ${clinic.name}.")
+        }
+        val targetHash = hashPin(cleanPin)
+        val matched = eligible.firstOrNull { it.pinHash.equals(targetHash, ignoreCase = true) }
+        if (matched == null) {
+            return onResult("PIN not recognized for ${clinic.name}. Check with your Admin.")
+        }
+        _activeStoreUser.value = matched
+        prefs.edit().putString("staff", matched.name).apply()
+        onResult(null)
     }
 
     fun lockSession() {
@@ -1183,7 +1196,9 @@ class InventoryViewModel(
                     }
                 }.getOrNull() ?: "selected file"
                 val text = runCatching {
-                    appContext.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    appContext.contentResolver.openInputStream(uri)!!.use { stream ->
+                        CsvHelper.decodeCsvBytes(stream.readBytes())
+                    }
                 }.getOrNull()
                 if (text == null) ImportPreview(fileName = name, fatal = "The file could not be opened.")
                 else CsvHelper.parseInventory(text, name)
@@ -1200,13 +1215,16 @@ class InventoryViewModel(
         if (preview.valid.isEmpty() || importBusy.value) return
         viewModelScope.launch {
             importBusy.value = true
-            repo.importCatalog(clinicId, preview.valid, preview.departments)
+            repo.importCatalog(clinicId, preview.valid, preview.departments, preview.batchesByItemId)
                 .onSuccess { summary ->
+                    val batchSuffix = if (summary.batchesCreatedCount > summary.createdCount) {
+                        " (${summary.batchesCreatedCount} batches)"
+                    } else ""
                     val msg = when {
                         summary.createdCount > 0 && summary.updatedCount > 0 ->
-                            "Added ${summary.createdCount} new items, updated ${summary.updatedCount} existing stores."
+                            "Added ${summary.createdCount} new items$batchSuffix, updated ${summary.updatedCount} existing stores."
                         summary.createdCount > 0 ->
-                            "Imported ${summary.createdCount} new items."
+                            "Imported ${summary.createdCount} new items$batchSuffix."
                         summary.updatedCount > 0 ->
                             "Updated supply stores on ${summary.updatedCount} existing items."
                         else ->

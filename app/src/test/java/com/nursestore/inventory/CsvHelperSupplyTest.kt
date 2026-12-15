@@ -205,4 +205,59 @@ class CsvHelperSupplyTest {
         assertEquals(400, fullPreview.valid[0].maxQuantity)
         assertEquals(0, fullPreview.valid[2].maxQuantity)
     }
+
+    @Test
+    fun parseInventoryGroupsRepeatedItemsByExpiryAndMergesSameExpiryBatches() {
+        val csv = """
+            itemcode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,batchNumber,expiryDate,Discontinue,supplyDepartment
+            SSU09107,,Vicryl 2/0,,,1000,0,,,2030-11-30,FALSE,Central Store
+            SSU09107,,Vicryl 2/0,,,400,0,,,2030-09-30,FALSE,Central Store
+            SSU09107,,Vicryl 2/0,,,1000,0,,,2029-06-30,FALSE,Central Store
+            SDRD0101,,Dressing Pad,,,100,0,,,2030-09-30,FALSE,Central Store
+            SDRD0101,,Dressing Pad,,,2000,0,,,2030-09-30,FALSE,Central Store
+            SNB00101,,Cap Nurse,,,100,0,,,2026-11-30,TRUE,Central Store
+        """.trimIndent()
+
+        val preview = CsvHelper.parseInventory(
+            text = csv,
+            fileName = "open_balance.csv",
+            today = java.time.LocalDate.of(2026, 12, 15),
+        )
+
+        assertNull(preview.fatal)
+        assertEquals(0, preview.errors.size)
+        assertEquals(3, preview.valid.size)
+        assertEquals(5, preview.totalBatchesCount)
+        assertEquals(1, preview.multiBatchItemsCount)
+        assertEquals(1, preview.mergedSameBatchRowsCount)
+        assertEquals(0, preview.duplicatesRemovedCount)
+        assertEquals(1, preview.expiredBatchesCount)
+
+        val vicryl = preview.valid.first { it.itemCode == "SSU09107" }
+        assertEquals(2400, vicryl.currentStock)
+        assertEquals("2029-06-30", vicryl.expiryDate)
+        val vicrylBatches = preview.batchesByItemId["SSU09107"]!!
+        assertEquals(listOf("2029-06-30", "2030-09-30", "2030-11-30"), vicrylBatches.map { it.expiryDate })
+        assertEquals(listOf(1000, 400, 1000), vicrylBatches.map { it.quantity })
+
+        val pad = preview.valid.first { it.itemCode == "SDRD0101" }
+        assertEquals(2100, pad.currentStock)
+        assertEquals(1, preview.batchesByItemId["SDRD0101"]!!.size)
+        assertEquals(2100, preview.batchesByItemId["SDRD0101"]!![0].quantity)
+
+        val cap = preview.valid.first { it.itemCode == "SNB00101" }
+        assertTrue(cap.discontinued)
+    }
+
+    @Test
+    fun decodeCsvBytesFallsBackToWindows1252ForPlusMinusSymbol() {
+        val cp1252Bytes = "itemCode,name,supplyDepartment\nSDRD0101,Dressing size (5x5 \u00B12cm),Central Store\n"
+            .toByteArray(java.nio.charset.Charset.forName("windows-1252"))
+        val decoded = CsvHelper.decodeCsvBytes(cp1252Bytes)
+        val preview = CsvHelper.parseInventory(decoded, "win1252.csv")
+
+        assertNull(preview.fatal)
+        assertEquals(1, preview.valid.size)
+        assertEquals("Dressing size (5x5 ±2cm)", preview.valid[0].name)
+    }
 }

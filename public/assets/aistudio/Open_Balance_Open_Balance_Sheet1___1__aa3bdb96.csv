@@ -1,0 +1,111 @@
+itemcode,barcode,name,category,unitOfMeasure,currentStock,reorderLevel,maxQuantity,batchNumber,expiryDate,Discontinue,supplyDepartment
+ OBP30180,,"Bandage Tubular code L (for Large trunk ) ,Size: 32.50 cm Width x 10 meters Length,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,1,0,,,2029-11-30,FALSE,Store
+ OBP30180,,"Bandage Tubular code L (for Large trunk ) ,Size: 32.50 cm Width x 10 meters Length,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,1,0,,,2030-02-28,FALSE,Store
+ OBP30181,,"Bandage Tubular code E (for Large ankels , medium knees & small thighs) ,Size: 8.75 cm Width x 10 meters Length, Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,2,0,,,2029-03-30,FALSE,Store
+ OBP30181,,"Bandage Tubular code E (for Large ankels , medium knees & small thighs) ,Size: 8.75 cm Width x 10 meters Length, Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,2,0,,,2029-01-30,FALSE,Store
+ OBP30182,,"Bandage Tubular code G,(for Largel thighs),Size: 12 cm Width x 10 meters Length,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,3,0,,,2029-11-30,FALSE,Store
+ OBP30184,,"Bandage Tubular code C (for medium arms & small ankels) , Size: 6.75 cm Width x 10 meters Length ,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,3,0,,,2029-03-31,FALSE,Store
+ OBP30184,,"Bandage Tubular code C (for medium arms & small ankels) , Size: 6.75 cm Width x 10 meters Length ,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,1,0,,,2030-06-30,FALSE,Store
+ OBP30186,,"Bandage Tubular code J (for small trunk ) ,Size: 17.50 cm Width x 10 meters Length,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,1,0,,,2031-09-30,FALSE,Store
+ OBP30196,,"Bandage Tubular Elasticated support (for Large Arm, Medium Ankle, Small Knee) Size: About 7.5cm Width x 10 meters Length ,Packing: Individually Wrapped (One roll/pkt), Packed in a Rigid Outer Carton of Suitable Size and Not in Cloth",,ROL,3,0,,,2027-05-31,FALSE,Store
+ PDIS3EZM,,"Concentrated Enzymatic Detergent, Effective on blood, fat, mucous and other soils, 1 Gallon",,BOT,1,0,,,2027-10-31,FALSE,Store
+ SAB00109,,HAND RUB DISINFECTANT GEL IN 60-80 % ALCOHOL 500 ML,,BOT,4,0,,,2027-09-17,FALSE,Store
+ SAB00109,,HAND RUB DISINFECTANT GEL IN 60-80 % ALCOHOL 500 ML,,BOT,4,0,,,2027-01-09,FALSE,Store
+ SAB00109,,HAND RUB DISINFECTANT GEL IN 60-80 % ALCOHOL 500 ML,,BOT,10,0,,,2027-11-28,FALSE,Store
+ SAB00110,,HAND RUB DISINFECTANT GEL IN 60-80 % ALCOHOL 1L,,BAG,10,0,,,2028-01-07,FALSE,Store
+ SAB00114,,WALL DISPENSER FOR HAND RUB GEL 1L BOTTLE,,PCS,16,0,,,2050-12-31,FALSE,Store
+ SAD00201,,"Surface Disinfectant wipes(non alchoholic) NON WOVEN,THICK AND LARGE(250X200mm)(CE &FDA approval,effective against bacterial,virus,fungal)",,EA,55,0,,,2029-11-17,FALSE,Store
+ SDRB0101,,"Bandage Crepe Elastic ""Cotton"" , With Two Clips . Size: 5-6cm x 4.5m",,ROL,36,0,,,2030-10-31,FALSE,Store
+ SDRB0101,,"Bandage Crepe Elastic ""Cotton"" , With Two Clips . Size: 5-6cm x 4.5m",,ROL,12,0,,,2030-04-30,FALSE,Store
+ SDRB0102,,"Bandage Crepe Elastic ""Cotton"" With Two Clips . Size: 7.5-8cm x 4.5m",,ROL,25,0,,,2027-11-30,FALSE,Store
+ SDRB0102,,"Bandage Crepe Elastic ""Cotton"" With Two Clips . Size: 7.5-8cm x 4.5m",,ROL,20,0,,,2030-04-30,FALSE,Store
+ SDRB0103,,"Bandage Crepe Elastic ""Cotton"" With Two Clips . Size: 10cm x 4.5m",,ROL,23,0,,,2030-09-30,FALSE,Store
+ SDRB0103,,"Bandage Crepe Elastic ""Cotton"" With Two Clips . Size: 10cm x 4.5m",,ROL,48,0,,,2030-10-31,FALSE,Store
+ SDRB0104,,"Bandage Crepe Elastic ""Cotton"" With Two Clips . Size: 15cm x 4.5m",,ROL,36,0,,,2030-10-31,FALSE,Store
+ SDRB6001,,"Bandage Triangular ,""Cotton"",With Safety Pens,Size: 96 x 135cm",,PCS,72,0,,,2030-05-28,FALSE,Store
+ SDRD0101,,"Dressing Adhesive Strip 1.9Cm x 7.2Cm Water Proof, Disposable, Sterile. (100 Pcs / Box).",,PCS,100,0,,,2030-09-30,FALSE,Store
+ SDRD0101,,"Dressing Adhesive Strip 1.9Cm x 7.2Cm Water Proof, Disposable, Sterile. (100 Pcs / Box).",,PCS,2000,0,,,2030-09-30,FALSE,Store
+ SDRD0103,,Dressing Adhesive Spots (Band-Aid),,PCS,200,0,,,2030-07-01,FALSE,Store
+ SDRD0103,,Dressing Adhesive Spots (Band-Aid),,PCS,200,0,,,2030-10-13,FALSE,Store
+ SDRD0210,,"Dressing Adhesive Theatre / Ward with Pad, size (5x5-8x8 ±2cm), Disp. St.",,PCS,100,0,,,2029-03-09,FALSE,Store
+ SDRD0211,,"Dressing Adhesive Theatre / Ward with Pad, size (10x10-10x15 ±2cm), Disp. St.",,PCS,100,0,,,2029-01-20,FALSE,Store
+ SDRD1001,,Fucidic Acid Containing Dressing 10 x 10cm st.,,PCS,50,0,,,2027-10-30,FALSE,Store
+ SDRD2101,,"Dressing Used to Secure a Multitude of items to Skin,Water Proof, Transparent, Removable with Adhesive Remover, Size: 6 cmx 7 cm Sterile,or Equivelent. Single Use, IndividuallyPackaged,",,PCS,100,0,,,2028-05-25,FALSE,Store
+ SDRD2102,,"Dressing Used to Secure a Multitude of items to Skin,Water Proof, Transparent, Removable with Adhesive Remover, Size: 10 cmx 10 cm Sterile, Single Use, IndividuallyPackaged,",,PCS,100,0,,,2028-12-08,FALSE,Store
+ SDRD5001,,"Dressing Gauze Impregnated in Paraffin. Disposable, Sterile. Size: 10 x 10cm",,PCS,100,0,,,2028-10-31,FALSE,Store
+ SDRE0101,,"Eye Pad Oval, With Stitched Edges, Disposable,Sterile, Individually Wrapped, Size: 6cm x 8cm  st.",,PCS,100,0,,,2029-05-31,FALSE,Store
+ SDRS2101,,"Swab Gauze 12 ply, White , Folded Edges , Not Less than 15 Threads/cm2, Size:5 x 5cm Double Wrap , 5pcs / pack sterile",,PCS,1700,0,,,2030-02-20,FALSE,Store
+ SDRS2101,,"Swab Gauze 12 ply, White , Folded Edges , Not Less than 15 Threads/cm2, Size:5 x 5cm Double Wrap , 5pcs / pack sterile",,PCS,400,0,,,2030-11-04,FALSE,Store
+ SDRS2103,,"Swab Gauze 12 ply, White , Folded Edges , Not Less than 15 Threads/cm2, Size:10 x 10cm Double Wrap , 5pcs / pack sterile",,PCS,1900,0,,,2030-05-30,FALSE,Store
+ SDRS2106,,"Swab Gauze 12 ply, White , Folded Edges , Not Less than 15 Threads/cm2, Size:45 x 45cm Double Wrap , 5pcs / pack sterile",,PCS,10,0,,,2030-03-30,FALSE,Store
+ SDRS2106,,"Swab Gauze 12 ply, White , Folded Edges , Not Less than 15 Threads/cm2, Size:45 x 45cm Double Wrap , 5pcs / pack sterile",,PCS,100,0,,,2030-07-30,FALSE,Store
+ SDRS3001,,Swab Skin Cleanser ( 70% Isopropyl Alcohol) st.,,PCS,1000,0,,,2030-05-17,FALSE,Store
+ SDRS3001,,Swab Skin Cleanser ( 70% Isopropyl Alcohol) st.,,PCS,2600,0,,,2028-05-31,FALSE,Store
+ SDRT1012,,"Tape Porous Adhesive, Hypoallergenic, Translucent, Disposable, Size: 2.5cm x 9m Approximately",,ROL,8,0,,,2028-11-30,FALSE,Store
+ SDRT1012,,"Tape Porous Adhesive, Hypoallergenic, Translucent, Disposable, Size: 2.5cm x 9m Approximately",,ROL,12,0,,,2031-04-28,FALSE,Store
+ SDRT1013,,"Tape Porous Adhesive, Hypoallergenic, Translucent, Disposable, Size: 5cm x 9m Approximately",,ROL,5,0,,,2028-07-31,FALSE,Store
+ SDRT3012,,Tape Zinc Oxide Plaster 2.5cm x 9m,,ROL,22,0,,,2029-11-30,FALSE,Store
+ SINB0102,,"Vomit bag, Super absorbent pad, Ability to convert liquid into solid gel, polyethylene bag with secure closure, capacity not less than 500 ml, disp.",,PCS,50,0,,,2029-10-29,FALSE,Store
+ SINE0203,,ECG Electrode Prejelled Silver / Silver Chloride Adult disp.,,PCS,1600,0,,,2028-05-24,FALSE,Store
+ SINE1516,,kidney tray plastic disposabl (Large size).,,PCS,100,0,,,2033-02-28,FALSE,Store
+ SNA00102,,Bed Sheet 2-ply (Adults Bed) 140 x 240cm disp.,,PCS,100,0,,,2030-09-29,FALSE,Store
+ SNA00102,,Bed Sheet 2-ply (Adults Bed) 140 x 240cm disp.,,PCS,30,0,,,2031-03-31,FALSE,Store
+ SNA00202,,"Draw Sheet with One Plastic Side and Other Cellulose Side, Width= 80cm, Length up to 50m/Roll disp.",,ROL,24,0,,,2030-03-31,FALSE,Store
+ SNA00301,,Pillow Case Water Proof With Flap 51 x 81cm disp.,,PCS,100,0,,,2030-02-27,FALSE,Store
+ SNB00101,,Cap Nurse With Elastic Disp.,,PCS,100,0,,,2026-11-30,FALSE,Store
+ SNB00202,,Mask Surgeon Face (no fibber glass) disp.,,PCS,1000,0,,,2030-03-30,FALSE,Store
+ SNB00214,,"Disposable Mask for Viral and  Bacterial Particulate Respirator, protect against hazardous airborne contaminates, 95% filtration efficiency, Resistance to fluid and splashes, No valve (NIOSH-approved respirator that also been clea",,PCS,140,0,,,2028-05-05,FALSE,Store
+ SND00501,,Gown Patient disp.,,PCS,50,0,,,2050-05-31,FALSE,Store
+ SND01001,,Gown Protection for Medical Staff to be used in Isolation disp.,,PCS,50,0,,,2031-02-28,FALSE,Store
+ SND01501,,Gown Surgeon Small disp.st.,,PCS,50,0,,,2029-11-30,FALSE,Store
+ SND01502,,Gown Surgeon Medium disp.st.,,PCS,20,0,,,2030-08-30,FALSE,Store
+ SSLC4301,,"Silk Braided 3\0 60cm, St.",,DOZ,15,0,,,2029-02-28,FALSE,Store
+ SSLC4801,,"Silk Braided, Size 3/0, Length 45 & Above, 22 ±1mm, 1\2 Circle Cutting, St.",,DOZ,10,0,,,2029-11-09,FALSE,Store
+ SSLN0101,,Skin Closure Strip 3 x 75mm approx. st.,,PCS,20,0,,,2029-11-18,FALSE,Store
+ SSLN0302,,Skin Closure Strip 6 x 75mm approx. st.,,PCS,36,0,,,2030-03-29,FALSE,Store
+ SSLN0403,,Skin Closure Strip12 x 100mm approx. st.,,PCS,24,0,,,2030-05-21,FALSE,Store
+ SSLN0601,,Topical Skin Adhesive glue 0.5ml,,PCS,18,0,,,2027-10-08,FALSE,Store
+ SSPG1013,,Glucometer for patient use at home with accessories and disposables,,PCS,1,0,,,2030-01-31,FALSE,Store
+ SSPT2001,,EAR Thermometer Cover Probe disp. (for Welch Allyn)  ,,PCS,800,0,,,2030-11-14,FALSE,Store
+ SSPW1010,,FULL BODY BLANKET,,PCS,7,0,,,2028-02-11,FALSE,Store
+ SST20003,,Bag Sterilization with Transparent Face 75 x 270mm,,PCS,400,0,,,2030-03-19,FALSE,Store
+ SSU00808,,"Canula IV Mounted on Trocar (0.5-0.8mm x 28mm) Teflon, with Injection Porte G22 disp.st.with Safety Shield",,PCS,50,0,,,2030-03-27,FALSE,Store
+ SSU00808,,"Canula IV Mounted on Trocar (0.5-0.8mm x 28mm) Teflon, with Injection Porte G22 disp.st.with Safety Shield",,PCS,150,0,,,2030-12-07,FALSE,Store
+ SSU00809,,"Canula IV Mounted on Trocar (0.4-0.7mm x 19mm) Teflon, without Injection Porte G24 disp.st.",,PCS,200,0,,,2030-10-31,FALSE,Store
+ SSU03703,,"Catheter Suction Straight, Finger Control Valve, Round Soft Tip with Two Lateral Eyes and One Terminal Eye, Length 30-50cm, Disposable, Sterile With Peal Off Packing Size: FG10",,PCS,8,0,,,2031-03-19,FALSE,Store
+ SSU03704,,"Catheter Suction Straight, Finger Control Valve, Round Soft Tip with Two Lateral Eyes and One Terminal Eye, Length 30-50cm, Disposable, Sterile With Peal Off Packing Size: FG12",,PCS,8,0,,,2031-03-19,FALSE,Store
+ SSU03705,,"Catheter Suction Straight, Finger Control Valve, Round Soft Tip with Two Lateral Eyes and One Terminal Eye, Length 30-50cm, Disposable, Sterile With Peal Off Packing Size: FG14",,PCS,8,0,,,2029-07-31,FALSE,Store
+ SSU03706,,"Catheter Suction Straight, Finger Control Valve, Round Soft Tip with Two Lateral Eyes and One Terminal Eye, Length 30-50cm, Disposable, Sterile With Peal Off Packing Size: FG16",,PCS,8,0,,,2030-04-01,FALSE,Store
+ SSU09107,,"Gloves Examination Latex, powderfree, Disposable, Non Sterile,Size: Small",,PCS,1000,0,,,2029-06-30,FALSE,Store
+ SSU09107,,"Gloves Examination Latex, powderfree, Disposable, Non Sterile,Size: Small",,PCS,1000,0,,,2029-08-31,FALSE,Store
+ SSU09107,,"Gloves Examination Latex, powderfree, Disposable, Non Sterile,Size: Small",,PCS,400,0,,,2030-09-30,FALSE,Store
+ SSU09107,,"Gloves Examination Latex, powderfree, Disposable, Non Sterile,Size: Small",,PCS,1000,0,,,2030-11-30,FALSE,Store
+ SSU09108,,"Gloves Examination Latex, powder free Disposable, Non Sterile, Size:Medium",,PCS,500,0,,,2029-07-30,FALSE,Store
+ SSU09108,,"Gloves Examination Latex, powder free Disposable, Non Sterile, Size:Medium",,PCS,400,0,,,2030-05-31,FALSE,Store
+ SSU09108,,"Gloves Examination Latex, powder free Disposable, Non Sterile, Size:Medium",,PCS,3000,0,,,2030-12-31,FALSE,Store
+ SSU09109,,"Gloves Examination Latex, Powder free.Disposable, Non Sterile, Size:Large",,PCS,1000,0,,,2029-06-30,FALSE,Store
+ SSU09109,,"Gloves Examination Latex, Powder free.Disposable, Non Sterile, Size:Large",,PCS,1000,0,,,2029-07-31,FALSE,Store
+ SSU09109,,"Gloves Examination Latex, Powder free.Disposable, Non Sterile, Size:Large",,PCS,2100,0,,,2030-12-31,FALSE,Store
+ SSU09211,,"Gloves Surgical Powder-Free, Hypo-Allergenic, Peel Pack, Disposable,Sterile,Size 7",,PCS,50,0,,,2029-03-31,FALSE,Store
+ SSU09211,,"Gloves Surgical Powder-Free, Hypo-Allergenic, Peel Pack, Disposable,Sterile,Size 7",,PCS,200,0,,,2027-08-30,FALSE,Store
+ SSU11101,,"Kit Drug Nebuliser with Adult Mask, 2m Extension Tubing, Two Adapter End and Swivel Connector disp.",,Kit,10,0,,,2030-11-30,FALSE,Store
+ SSU11102,,"Kit Drug Nebuliser with Paediatric Mask, 2m Extension Tubing, Two Adapter End and Swivel Connector disp.",,Kit,50,0,,,2030-05-19,FALSE,Store
+ SSU13301,,Mask Oxygen for Adult with Tubing disp.,,PCS,50,0,,,2028-02-28,FALSE,Store
+ SSU13301,,Mask Oxygen for Adult with Tubing disp.,,PCS,70,0,,,2029-06-30,FALSE,Store
+ SSU13302,,Mask Oxygen for Paediatric with Tubing disp.,,PCS,9,0,,,2029-11-30,FALSE,Store
+ SSU13302,,Mask Oxygen for Paediatric with Tubing disp.,,PCS,20,0,,,2030-05-31,FALSE,Store
+ SSU13321,,Mask Oxygen Paediatric with 1/2 Ltr Rebreathing Bag & Extension Tube disp.,,PCS,3,0,,,2031-05-31,FALSE,Store
+ SSU14309,,"Needle Luer Lock G23 x 1.25"" disp.st.",,PCS,200,0,,,2030-07-31,FALSE,Store
+ SSU14310,,"Needle Luer Lock G23 x 1.5"" disp.st.",,PCS,100,0,,,2030-08-30,FALSE,Store
+ SSU14311,,"Needle Luer Lock G25 x 1.5"" disp.st.",,PCS,200,0,,,2027-01-31,FALSE,Store
+ SSU24013,,Set IV Infusion Administration PVC Tubing with Vented Dripping Chamber 15-20 drops/ml (macro drip set) disp.st.,,PCS,240,0,,,2030-04-02,FALSE,Store
+ SSU30005,,"Safety Insulin Syringe 1ml with Needle G30 x 0.5"" disp.st.",,PCS,100,0,,,2030-02-28,FALSE,Store
+ SSU30101,,"Syringe 2-3ml Luer Lock with Needle G21 x 1.5"" disp.st.",,PCS,100,0,,,2030-08-30,FALSE,Store
+ SSU30101,,"Syringe 2-3ml Luer Lock with Needle G21 x 1.5"" disp.st.",,PCS,500,0,,,2030-12-31,FALSE,Store
+ SSU30201,,"Syringe 5ml Luer Lock with Needle G21 x 1.5"" disp.st.",,PCS,500,0,,,2027-02-28,FALSE,Store
+ SSU30301,,"Syringe 10ml Luer Lock with Needle G21 x 1.5"" disp.st",,PCS,100,0,,,2029-11-30,FALSE,Store
+ SSU62404,,"Container for Safe Disposal of Sharp items Wall Mount,puncture resistant,leak resistant,with biohazard sign,able to close tight-fitting opening should be easy to operate,marked with visible warning filing line 1 Galon or 4 L",,PCS,2,0,,,2030-04-30,FALSE,Store
+ SSU62404,,"Container for Safe Disposal of Sharp items Wall Mount,puncture resistant,leak resistant,with biohazard sign,able to close tight-fitting opening should be easy to operate,marked with visible warning filing line 1 Galon or 4 L",,PCS,10,0,,,2031-01-31,FALSE,Store
+ SSU66211,,"Face Shields protective against blood and fluids, should fit over and around eyes, anti-fog feature, Disp.",,PCS,50,0,,,2030-09-29,FALSE,Store
+ SSU90002,,Wooden Tongue Depressor Individual Packed,,PCS,100,0,,,2031-01-31,FALSE,Store
+ SSU90002,,Wooden Tongue Depressor Individual Packed,,PCS,1500,0,,,2030-09-30,FALSE,Store
